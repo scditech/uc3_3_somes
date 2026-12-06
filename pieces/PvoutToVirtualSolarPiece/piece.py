@@ -10,6 +10,11 @@ onto the load timeline with zeros at night.
 
 Calibration. When ShmuCalibrationPiece found a measured bias, the scale factor is
 applied here so a single output carries the corrected profile.
+
+Alignment (DD-17, G21/G30). The forecast is joined to the load forecast by exact
+timestamp in the same time base (site local time). Night steps of a covered day
+are filled with 0; a planning day without forecast stops the run (ALN-001) –
+the forecast of another day is never copied in.
 """
 
 from __future__ import annotations
@@ -177,52 +182,30 @@ class PvoutToVirtualSolarPiece(BasePiece):
             return forecast, report
 
         series = forecast.set_index("datetime")["pv_kw"]
+        series = series[~series.index.duplicated(keep="first")]
 
-        # Match on wall-clock time. The weather series may run over a different
-        # calendar year than the metered load, in which case it is mapped by
-        # month/day/time so a representative year can drive a historical profile.
+        # DD-17 / G21: exact timestamps only. No calendar-day mapping from another
+        # year and no copy of the nearest forecast day by clock time – a plan day
+        # the forecast does not cover stops the run (ALN-001).
+        load_days = sorted({d.isoformat() for d in pd.to_datetime(load_index).dt.date})
+        fc_days = sorted({d.isoformat() for d in pd.to_datetime(series.index).date})
+        missing_days = [d for d in load_days if d not in fc_days]
+        if missing_days:
+            raise ValueError(
+                f"ALN-001: PV forecast does not cover the planning day(s) {', '.join(missing_days)} "
+                f"of the load forecast; forecast days found: {', '.join(fc_days) or 'none'}. "
+                "Check plan_day of OpenMeteoPVDataPiece (node 200)."
+            )
         aligned = series.reindex(load_index.values)
         matched = int(aligned.notna().sum())
-
-        if matched < 0.5 * len(load_index):
-            by_stamp = series.copy()
-            by_stamp.index = pd.MultiIndex.from_arrays(
-                [by_stamp.index.month, by_stamp.index.day, by_stamp.index.hour, by_stamp.index.minute]
+        if matched == 0:
+            raise ValueError(
+                "ALN-001: PV forecast covers the planning day but no timestamp matches the load "
+                "forecast (different time step or time base?)"
             )
-            by_stamp = by_stamp[~by_stamp.index.duplicated(keep="first")]
-            key = pd.MultiIndex.from_arrays(
-                [load_index.dt.month, load_index.dt.day, load_index.dt.hour, load_index.dt.minute]
-            )
-            mapped = by_stamp.reindex(key)
-            if int(mapped.notna().sum()) > matched:
-                aligned = pd.Series(mapped.to_numpy(), index=load_index.values)
-                matched = int(aligned.notna().sum())
-                report["alignment_mode"] = "calendar_day_and_time"
-            else:
-                report["alignment_mode"] = "exact_timestamp"
-        else:
-            report["alignment_mode"] = "exact_timestamp"
-
-        # A forecast that starts the day after the load plan (or the day before)
-        # shares no calendar day. Filling those steps with 0 reports a night and
-        # drops the whole PV plant. Map the nearest forecast day by clock time.
-        if matched < 0.5 * len(load_index) and not series.empty:
-            load_day = pd.Timestamp(load_index.median()).normalize()
-            fc_index = pd.to_datetime(series.index)
-            fc_days = pd.Index(fc_index.normalize().unique()).sort_values()
-            nearest = min(fc_days, key=lambda day: abs(pd.Timestamp(day) - load_day))
-            day_mask = fc_index.normalize() == pd.Timestamp(nearest)
-            by_clock = series.loc[day_mask].copy()
-            by_clock.index = pd.to_datetime(by_clock.index).strftime("%H:%M")
-            by_clock = by_clock[~by_clock.index.duplicated(keep="first")]
-            mapped_clock = by_clock.reindex(pd.to_datetime(load_index).dt.strftime("%H:%M"))
-            clock_hits = int(mapped_clock.notna().sum())
-            if clock_hits > matched:
-                aligned = pd.Series(mapped_clock.to_numpy(), index=load_index.values)
-                matched = clock_hits
-                report["alignment_mode"] = "clock_time_nearest_forecast_day"
-                report["forecast_day_used"] = str(pd.Timestamp(nearest).date())
-                report["load_day"] = str(load_day.date())
+        report["alignment_mode"] = "exact_timestamp"
+        report["load_days"] = load_days
+        report["forecast_days"] = fc_days
 
         filled = aligned.fillna(0.0).clip(lower=0.0)
 

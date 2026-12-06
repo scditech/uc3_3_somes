@@ -81,6 +81,31 @@ class InputModel(BaseModel):
         title="End Date",
         description="Last day of the requested period in YYYY-MM-DD format.",
     )
+    plan_day: str = Field(
+        default="",
+        title="Planning day",
+        description=(
+            "Local site day (YYYY-MM-DD) the D+1 PV forecast is produced for (DD-17). Empty = the day after "
+            "the last timestamp of plan_day_reference_csv (the last meter reading)."
+        ),
+    )
+    plan_day_reference_csv: str = Field(
+        default="",
+        title="Plan-day reference CSV",
+        description=(
+            "Measured load history (datetime column, site local time). When plan_day is empty, the planning "
+            "day is the day after its last timestamp – the same day the load forecast is made for."
+        ),
+    )
+    site_timezone: str = Field(
+        default="",
+        title="Site timezone",
+        description=(
+            "IANA timezone of the site (e.g. Europe/Bratislava). The weather is fetched in UTC and the forecast "
+            "file is written in site local time, the time base of the load data (G30). Empty = "
+            "scenario site.timezone, else Europe/Bratislava."
+        ),
+    )
     pvout_peak_kw: float = Field(
         default=5.2,
         title="PV System Peak Power (kWp)",
@@ -177,7 +202,7 @@ class OutputModel(BaseModel):
     forecast_file_path: Optional[str] = Field(
         default=None,
         title="Forecast file path",
-        description="Open-Meteo D+1 (and D+2) 15-min weather + physical PVOUT in UTC, for the planning day.",
+        description="15-min weather + physical PVOUT for the planning day and the next day, in site local time (fetched in UTC, G30); plan_day.json in the same folder records day, source and timezone.",
     )
     target_column: Optional[str] = Field(
         default=None,
