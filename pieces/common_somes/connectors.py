@@ -75,13 +75,14 @@ def generate_demo_connectors(
     seed: int = 42,
     datetimes: pd.Series | None = None,
     overwrite_existing: bool = True,
-    allow_demo: bool = True,
+    allow_demo: bool = False,
 ) -> dict[str, Path]:
     """Create demo connector artefacts if missing (audit-safe local fixtures).
 
     With ``overwrite_existing=False`` files already delivered by a real source
     are left untouched, so a production input folder is never clobbered.
-    With ``allow_demo=False`` missing grid/flex files are not invented (G19).
+    Demo fixtures are written only with ``allow_demo=True`` (default False, OI-20);
+    with ``allow_demo=False`` missing grid/flex files are not invented (G19).
     """
     out_dir = ensure_connector_dir(out_dir)
     synthesized: set[str] = set()
@@ -335,7 +336,7 @@ def resolve_connector(
     url: str = "",
     local_path: Path | None = None,
     live_fetch=None,
-    allow_demo: bool = True,
+    allow_demo: bool = False,
 ) -> dict[str, Any]:
     """Resolve one connector by priority: explicit file -> URL -> live API -> demo fixture.
 

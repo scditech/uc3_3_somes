@@ -89,3 +89,37 @@ def test_lp_dispatch_does_not_circulate_import_and_export():
     )
     both = (result["grid_import_kw"] > 1e-3) & (result["grid_export_kw"] > 1e-3)
     assert not both.any()
+
+
+def test_demo_fallback_off_by_default_oi20(tmp_path: Path):
+    """OI-20: without an explicit opt-in no synthetic connector data is produced."""
+    from pieces.SomesConnectorsPiece.models import InputModel
+    from pieces.common_somes.connectors import resolve_connector
+
+    assert InputModel.model_fields["allow_demo_fallback"].default is False
+
+    written = generate_demo_connectors(tmp_path, overwrite_existing=False)
+    assert written == {}
+    # only the (empty) connectors manifest may exist, no data files
+    assert sorted(p.name for p in tmp_path.iterdir()) in ([], ["connectors_manifest.json"])
+    assert json.loads((tmp_path / "connectors_manifest.json").read_text(encoding="utf-8"))["files"] == {}
+
+    try:
+        resolve_connector("weather_forecast", out_dir=tmp_path)
+    except FileNotFoundError as exc:
+        assert "demo fallback is disabled" in str(exc)
+    else:
+        raise AssertionError("missing connector without demo fallback must fail")
+
+
+def test_domino_import_keeps_demo_fallback_off_oi20():
+    """OI-20: the workflow import sets the switch off and its schema default is off too."""
+    raw = json.loads((Path(__file__).resolve().parents[1] / "domino_import" / "UC3.3_SOMES.json").read_text(encoding="utf-8"))
+    schemas = [p["input_schema"]["properties"]["allow_demo_fallback"]
+               for p in raw["workflowPieces"].values()
+               if "allow_demo_fallback" in p.get("input_schema", {}).get("properties", {})]
+    values = [d["inputs"]["allow_demo_fallback"]["value"]
+              for d in raw["workflowPiecesData"].values() if "allow_demo_fallback" in d.get("inputs", {})]
+    assert schemas and all(s["default"] is False for s in schemas)
+    assert values and all(v is False for v in values)
+

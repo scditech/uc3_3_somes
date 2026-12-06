@@ -42,7 +42,11 @@ class InputModel(RunIdInputMixin):
     pv_production_url: str = Field(default="", description="Optional CSV endpoint with measured PV production")
     bess_telemetry_url: str = Field(default="", description="Optional CSV endpoint with BESS telemetry")
     allow_demo_fallback: bool = Field(
-        default=True, description="If False the piece fails instead of generating synthetic fixtures"
+        default=False,
+        description=(
+            "If True, missing connector data is replaced by synthetic demo fixtures (tests and demos only). "
+            "Default False (OI-20): the piece fails instead of planning on invented data"
+        ),
     )
 
 

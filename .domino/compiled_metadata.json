@@ -4918,8 +4918,8 @@
                     "type": "string"
                 },
                 "allow_demo_fallback": {
-                    "default": true,
-                    "description": "If False the piece fails instead of generating synthetic fixtures",
+                    "default": false,
+                    "description": "If True, missing connector data is replaced by synthetic demo fixtures (tests and demos only). Default False (OI-20): the piece fails instead of planning on invented data",
                     "title": "Allow Demo Fallback",
                     "type": "boolean"
                 }
