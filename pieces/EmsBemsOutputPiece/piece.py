@@ -42,7 +42,7 @@ class EmsBemsOutputPiece(BasePiece):
         repo_root = Path(__file__).resolve().parents[2]
         if str(repo_root) not in sys.path:
             sys.path.insert(0, str(repo_root))
-        from pieces.common_somes.architecture import build_ems_bems_payload, write_json
+        from pieces.common_somes.architecture import build_ems_bems_payload, read_flex_activation, write_json
         from pieces.common_somes.ems_client import build_register_map, post_schedule
 
         out_dir = Path(self.results_path or ".")
@@ -61,9 +61,8 @@ class EmsBemsOutputPiece(BasePiece):
             kpis = {}
             if input_data.operational_kpis_json and Path(input_data.operational_kpis_json).is_file():
                 kpis = json.loads(Path(input_data.operational_kpis_json).read_text(encoding="utf-8"))
-            flex = None
-            if input_data.flexible_load_activation_csv and Path(input_data.flexible_load_activation_csv).is_file():
-                flex = pd.read_csv(input_data.flexible_load_activation_csv)
+            # DD-18/G37: lokalita bez flexibilných záťaží je platná – prázdny plán aktivácií
+            flex = read_flex_activation(input_data.flexible_load_activation_csv)
 
             payload = build_ems_bems_payload(
                 next_day_plan=plan,

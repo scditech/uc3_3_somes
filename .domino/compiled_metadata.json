@@ -4542,6 +4542,24 @@
                     "title": "End Date",
                     "type": "string"
                 },
+                "plan_day": {
+                    "default": "",
+                    "description": "Local site day (YYYY-MM-DD) the D+1 PV forecast is produced for (DD-17). Empty = the day after the last timestamp of plan_day_reference_csv (the last meter reading).",
+                    "title": "Planning day",
+                    "type": "string"
+                },
+                "plan_day_reference_csv": {
+                    "default": "",
+                    "description": "Measured load history (datetime column, site local time). When plan_day is empty, the planning day is the day after its last timestamp \u2013 the same day the load forecast is made for.",
+                    "title": "Plan-day reference CSV",
+                    "type": "string"
+                },
+                "site_timezone": {
+                    "default": "",
+                    "description": "IANA timezone of the site (e.g. Europe/Bratislava). The weather is fetched in UTC and the forecast file is written in site local time, the time base of the load data (G30). Empty = scenario site.timezone, else Europe/Bratislava.",
+                    "title": "Site timezone",
+                    "type": "string"
+                },
                 "pvout_peak_kw": {
                     "default": 5.2,
                     "description": "Fallback kWp if scenario_yaml has no pv.installed_kwp / solar.capacity_kWp.",
@@ -4621,7 +4639,7 @@
                         }
                     ],
                     "default": null,
-                    "description": "Open-Meteo D+1 (and D+2) 15-min weather + physical PVOUT in UTC, for the planning day.",
+                    "description": "15-min weather + physical PVOUT for the planning day and the next day, in site local time (fetched in UTC, G30); plan_day.json in the same folder records day, source and timezone.",
                     "title": "Forecast file path"
                 },
                 "target_column": {
@@ -4918,8 +4936,8 @@
                     "type": "string"
                 },
                 "allow_demo_fallback": {
-                    "default": true,
-                    "description": "If False the piece fails instead of generating synthetic fixtures",
+                    "default": false,
+                    "description": "If True, missing connector data is replaced by synthetic demo fixtures (tests and demos only). Default False (OI-20): the piece fails instead of planning on invented data",
                     "title": "Allow Demo Fallback",
                     "type": "boolean"
                 }

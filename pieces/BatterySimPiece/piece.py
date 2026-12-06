@@ -140,14 +140,21 @@ class BatterySimPiece(BasePiece):
             load_kw = df["load_kw"].astype(float).values.copy()
             if input_data.flexible_load_schedule_csv and Path(input_data.flexible_load_schedule_csv).is_file():
                 flex = pd.read_csv(input_data.flexible_load_schedule_csv, parse_dates=["datetime"])
-                if "flexible_load_kw" in flex.columns:
+                # DD-18/G12: použiť čistý posun (pridaný blok − energia odobratá zo základu),
+                # nie len pridaný blok – spotrebič už je v predpovedi spotreby.
+                col = "flexible_net_kw" if "flexible_net_kw" in flex.columns else (
+                    "flexible_load_kw" if "flexible_load_kw" in flex.columns else None)
+                if col:
                     flex = flex.drop_duplicates(subset=["datetime"], keep="last")
-                    merged = df[["datetime"]].merge(flex[["datetime", "flexible_load_kw"]], on="datetime", how="left")
-                    add = pd.to_numeric(merged["flexible_load_kw"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+                    merged = df[["datetime"]].merge(flex[["datetime", col]], on="datetime", how="left")
+                    add = pd.to_numeric(merged[col], errors="coerce").fillna(0.0).to_numpy(dtype=float)
                     if len(add) != len(load_kw):
                         add = np.resize(add, len(load_kw))
-                    load_kw = load_kw + add
-                    _log(f"Applied flexible load schedule, extra energy={float(add.sum() * dt_h):.2f} kWh")
+                    load_kw = np.clip(load_kw + add, 0.0, None)
+                    if col == "flexible_load_kw":
+                        _log("WARNING: flexible schedule without flexible_net_kw – block added on top of the "
+                             "forecast (G12, not energy-neutral)")
+                    _log(f"Applied flexible load schedule ({col}), net energy change={float(add.sum() * dt_h):.2f} kWh")
 
             # P1/G21: priraď FV predpoveď podľa času (datetime merge), nie podľa
             # poradia riadkov — inak sa do plánu dostane nesprávny úsek profilu

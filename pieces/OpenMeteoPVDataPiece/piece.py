@@ -129,22 +129,29 @@ def _fetch_open_meteo_forecast(
     longitude: float,
     forecast_days: int = 2,
     timeout: int = 90,
+    *,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
-    """Live forecast API, 15-min, UTC (planning day)."""
+    """Live forecast API, 15-min, UTC (planning day).
+
+    With start_date/end_date (UTC dates) the API returns exactly that window,
+    which may start in the recent past; otherwise ``forecast_days`` from today.
+    """
     import requests
 
-    resp = requests.get(
-        OPEN_METEO_FORECAST_URL,
-        params={
-            "latitude": latitude,
-            "longitude": longitude,
-            "minutely_15": _MINUTELY_15_VARS,
-            "forecast_days": int(forecast_days),
-            "timezone": "UTC",
-            "wind_speed_unit": "ms",
-        },
-        timeout=timeout,
-    )
+    params = {
+        "latitude": latitude,
+        "longitude": longitude,
+        "minutely_15": _MINUTELY_15_VARS,
+        "timezone": "UTC",
+        "wind_speed_unit": "ms",
+    }
+    if start_date and end_date:
+        params.update({"start_date": start_date, "end_date": end_date})
+    else:
+        params["forecast_days"] = int(forecast_days)
+    resp = requests.get(OPEN_METEO_FORECAST_URL, params=params, timeout=timeout)
     resp.raise_for_status()
     body = resp.json()
     block = body.get("minutely_15") or body.get("hourly") or {}
@@ -263,6 +270,104 @@ def _window_from_load_csv(path: str | None) -> tuple[str, str] | None:
         return stamps.min().strftime("%Y-%m-%d"), stamps.max().strftime("%Y-%m-%d")
     except Exception:
         return None
+
+
+DEFAULT_SITE_TIMEZONE = "Europe/Bratislava"
+PLAN_FORECAST_DAYS = 2  # planning day D and D+1 (local site days)
+
+
+def _last_day_of_csv(path: str | None) -> date | None:
+    """Last calendar day with data in a CSV with a datetime column (site local time)."""
+    window = _window_from_load_csv(path)
+    return date.fromisoformat(window[1]) if window else None
+
+
+def _resolve_plan_day(
+    plan_day: str | None,
+    reference_csv: str | None,
+    load_csv: str | None,
+    end_date: str,
+) -> tuple[date, str]:
+    """DD-17: planning day = explicit run parameter, else the day after the last meter reading.
+
+    Order: plan_day -> plan_day_reference_csv -> load_csv -> end_date (+1 day, legacy).
+    Returns the day and where it came from (written to the coverage report).
+    """
+    if plan_day and str(plan_day).strip():
+        try:
+            return date.fromisoformat(str(plan_day).strip()), "plan_day"
+        except ValueError as exc:
+            raise ValueError(f"ALN-001: plan_day must be YYYY-MM-DD, got {plan_day!r}") from exc
+    for label, path in (("plan_day_reference_csv", reference_csv), ("load_csv", load_csv)):
+        if path:
+            last = _last_day_of_csv(path)
+            if last is None:
+                raise ValueError(f"ALN-001: {label} {path} is missing or has no datetime column – "
+                                 "cannot derive the planning day")
+            return last + timedelta(days=1), f"{label} (last day {last.isoformat()} + 1)"
+    return date.fromisoformat(str(end_date)) + timedelta(days=1), "end_date + 1 (legacy, no reference CSV)"
+
+
+def _site_timezone(explicit: str | None, cfg: dict | None) -> str:
+    from zoneinfo import ZoneInfo
+
+    tz = (str(explicit).strip() if explicit else "") or str(((cfg or {}).get("site") or {}).get("timezone") or "")
+    tz = tz.strip() or DEFAULT_SITE_TIMEZONE
+    ZoneInfo(tz)  # raises for an unknown zone
+    return tz
+
+
+def _records_to_local(records: list[dict[str, Any]], tz: str) -> list[dict[str, Any]]:
+    """G30: records carry UTC wall-clock times; rewrite datetime/Date/Time in site local time.
+
+    Solar geometry and PVOUT were computed on the UTC instants and are unchanged –
+    only the time label moves to the time base of the load data, so downstream
+    joins by timestamp pair weather and load of the same instant.
+    """
+    from zoneinfo import ZoneInfo
+
+    utc, local = ZoneInfo("UTC"), ZoneInfo(tz)
+    out = []
+    for rec in records:
+        ts = datetime.strptime(rec["datetime"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=utc).astimezone(local)
+        out.append({**rec, "datetime": ts.strftime("%Y-%m-%d %H:%M:%S"),
+                    "Date": ts.strftime("%d.%m.%Y"), "Time": ts.strftime("%H:%M")})
+    return out
+
+
+def _expected_steps(day: date, tz: str, step_minutes: int) -> int:
+    """Number of steps in a local day (96 at 15 min; 92 / 100 on DST change days)."""
+    from zoneinfo import ZoneInfo
+
+    z = ZoneInfo(tz)
+    start = datetime(day.year, day.month, day.day, tzinfo=z)
+    nxt = day + timedelta(days=1)
+    end = datetime(nxt.year, nxt.month, nxt.day, tzinfo=z)
+    utc = ZoneInfo("UTC")  # same-zone subtraction ignores the DST offset change
+    return int((end.astimezone(utc) - start.astimezone(utc)).total_seconds() // (step_minutes * 60))
+
+
+def _select_plan_days(
+    records: list[dict[str, Any]], plan_day: date, tz: str, n_days: int = PLAN_FORECAST_DAYS
+) -> list[dict[str, Any]]:
+    """Keep local days plan_day .. plan_day+n_days-1; the planning day itself must be complete (ALN-001)."""
+    wanted = {(plan_day + timedelta(days=k)).isoformat() for k in range(n_days)}
+    kept = [r for r in records if r["datetime"][:10] in wanted]
+    day_rows = [r for r in kept if r["datetime"][:10] == plan_day.isoformat()]
+    stamps = sorted({r["datetime"] for r in records})
+    if len(stamps) >= 2:
+        step = int((datetime.fromisoformat(stamps[1]) - datetime.fromisoformat(stamps[0])).total_seconds() // 60)
+    else:
+        step = 15
+    expected = _expected_steps(plan_day, tz, max(step, 1))
+    if len(day_rows) < expected:
+        found = sorted({r["datetime"][:10] for r in records})
+        raise ValueError(
+            f"ALN-001: weather forecast for planning day {plan_day.isoformat()} is incomplete "
+            f"({len(day_rows)} of {expected} steps at {step} min, local {tz}); "
+            f"days in the forecast: {found[0] if found else '-'} .. {found[-1] if found else '-'}"
+        )
+    return kept
 
 
 class OpenMeteoPVDataPiece(BasePiece):
@@ -400,51 +505,59 @@ class OpenMeteoPVDataPiece(BasePiece):
             self.logger.info("Open-Meteo dataset saved to %s", file_path)
             self.display_result = {"file_type": "csv", "file_path": file_path}
 
-            forecast_file_path = None
-            try:
-                # Planning PV must cover the day AFTER the metered load (D+1),
-                # not "today" from the wall clock. Historical replay (load ends
-                # in the past) uses the historical-forecast API; a live site
-                # whose last meter day is today uses the forecast API.
-                forecast_days = 2
-                plan_start = date.fromisoformat(str(end_date)) + timedelta(days=1)
-                plan_end = plan_start + timedelta(days=max(forecast_days - 1, 0))
-                if plan_start > date.today():
-                    forecast_series = _fetch_open_meteo_forecast(
-                        latitude, longitude, forecast_days=forecast_days
+            # DD-17 / G21: the D+1 PV forecast is made for the planning day – the day after
+            # the last meter reading or an explicit plan_day – not for end_date + 1.
+            # G30: weather is fetched in UTC and the file is written in site local time,
+            # the time base of the load forecast it is joined with.
+            plan_day, plan_day_source = _resolve_plan_day(
+                _field("plan_day"), _field("plan_day_reference_csv"), _field("load_csv"), end_date
+            )
+            site_tz = _site_timezone(_field("site_timezone"), cfg)
+            if plan_day_source.startswith("end_date"):
+                self.logger.warning("Planning day %s taken from end_date + 1 – set plan_day or "
+                                    "plan_day_reference_csv (DD-17)", plan_day)
+            utc_start = plan_day - timedelta(days=1)
+            utc_end = plan_day + timedelta(days=PLAN_FORECAST_DAYS - 1)
+            if utc_end >= date.today():
+                forecast_series = _fetch_open_meteo_forecast(
+                    latitude, longitude, start_date=utc_start.isoformat(), end_date=utc_end.isoformat()
+                )
+                forecast_api = "forecast"
+            else:
+                forecast_series, _ = _fetch_open_meteo(
+                    latitude, longitude, utc_start.isoformat(), utc_end.isoformat(), resolution
+                )
+                forecast_api = "historical-forecast"
+            forecast_records = _select_plan_days(
+                _records_to_local(_build_records(forecast_series, latitude, longitude, spec), site_tz),
+                plan_day,
+                site_tz,
+            )
+            forecast_file_path = str(Path(self.results_path) / f"open_meteo_forecast.{output_format}")
+            if output_format == "json":
+                Path(forecast_file_path).write_text(json.dumps(forecast_records, indent=4), encoding="utf-8")
+            else:
+                with open(forecast_file_path, "w", encoding="utf-8", newline="") as csvfile:
+                    writer = csv.DictWriter(
+                        csvfile,
+                        fieldnames=OPEN_METEO_CSV_FIELDNAMES,
+                        delimiter=";",
+                        extrasaction="ignore",
                     )
-                else:
-                    forecast_series, _ = _fetch_open_meteo(
-                        latitude,
-                        longitude,
-                        plan_start.isoformat(),
-                        plan_end.isoformat(),
-                        resolution,
-                    )
-                forecast_records = _build_records(forecast_series, latitude, longitude, spec)
-                if forecast_records:
-                    forecast_file_path = str(Path(self.results_path) / f"open_meteo_forecast.{output_format}")
-                    if output_format == "json":
-                        Path(forecast_file_path).write_text(
-                            json.dumps(forecast_records, indent=4), encoding="utf-8"
-                        )
-                    else:
-                        with open(forecast_file_path, "w", encoding="utf-8", newline="") as csvfile:
-                            writer = csv.DictWriter(
-                                csvfile,
-                                fieldnames=OPEN_METEO_CSV_FIELDNAMES,
-                                delimiter=";",
-                                extrasaction="ignore",
-                            )
-                            writer.writeheader()
-                            writer.writerows(forecast_records)
-                    self.logger.info(
-                        "Open-Meteo D+1 forecast saved to %s (%d rows)",
-                        forecast_file_path,
-                        len(forecast_records),
-                    )
-            except Exception:
-                self.logger.exception("Open-Meteo forecast fetch failed; planning PV will have no D+1 file.")
+                    writer.writeheader()
+                    writer.writerows(forecast_records)
+            plan_info = {
+                "plan_day": plan_day.isoformat(),
+                "plan_day_source": plan_day_source,
+                "site_timezone": site_tz,
+                "forecast_time_base": "site local time (fetched in UTC, G30)",
+                "forecast_api": forecast_api,
+                "fetched_utc_dates": [utc_start.isoformat(), utc_end.isoformat()],
+                "rows": len(forecast_records),
+            }
+            Path(self.results_path, "plan_day.json").write_text(json.dumps(plan_info, indent=2), encoding="utf-8")
+            self.logger.info("Open-Meteo forecast for planning day %s (%s), %d rows, local time %s",
+                             plan_day, plan_day_source, len(forecast_records), site_tz)
 
             out = OutputModel(
                 file_path=file_path,
