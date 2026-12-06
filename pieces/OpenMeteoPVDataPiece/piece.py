@@ -238,6 +238,46 @@ def _build_records(
     return records
 
 
+def _read_load_stamps(path: str | None):
+    """Timestamps (and department ids, if present) of a load CSV or of all CSVs in a folder.
+
+    A folder is read completely – FetchEnergyDataPiece merges every load file, so the
+    period must cover all of them, not only the first file (Copilot review #2).
+    Returns a DataFrame with ``datetime`` (+ ``department_id``) or None.
+    """
+    if not path:
+        return None
+    p = Path(str(path))
+    if p.is_dir():
+        files = sorted(p.glob("load*.csv")) or sorted(p.glob("*.csv")) or sorted(p.glob("*.parquet"))
+    else:
+        files = [p] if p.is_file() else []
+    if not files:
+        return None
+    try:
+        import pandas as pd
+
+        frames = []
+        for f in files:
+            if f.suffix.lower() == ".parquet":
+                frame = pd.read_parquet(f)
+            else:
+                frame = pd.read_csv(f, sep=None, engine="python", encoding="utf-8-sig")
+            frame.columns = [c.strip().lower().replace(" ", "_") for c in frame.columns]
+            if "datetime" not in frame.columns:
+                continue
+            cols = ["datetime"] + (["department_id"] if "department_id" in frame.columns else [])
+            frames.append(frame[cols])
+        if not frames:
+            return None
+        out = pd.concat(frames, ignore_index=True)
+        out["datetime"] = pd.to_datetime(out["datetime"], errors="coerce")
+        out = out.dropna(subset=["datetime"])
+        return out if not out.empty else None
+    except Exception:
+        return None
+
+
 def _window_from_load_csv(path: str | None) -> tuple[str, str] | None:
     """Read the analysed period straight off the metered load profile.
 
@@ -246,40 +286,25 @@ def _window_from_load_csv(path: str | None) -> tuple[str, str] | None:
     the whole investment case rests on. Returns None when the file is absent or
     unreadable, leaving the explicit dates in charge.
     """
-    if not path:
+    stamps = _read_load_stamps(path)
+    if stamps is None:
         return None
-    p = Path(str(path))
-    if p.is_dir():
-        files = sorted(p.glob("load*.csv")) or sorted(p.glob("*.csv"))
-        p = files[0] if files else p
-    if not p.is_file():
-        return None
-    try:
-        import pandas as pd
+    return stamps["datetime"].min().strftime("%Y-%m-%d"), stamps["datetime"].max().strftime("%Y-%m-%d")
 
-        if p.suffix.lower() == ".parquet":
-            frame = pd.read_parquet(p)
-        else:
-            frame = pd.read_csv(p, sep=None, engine="python", encoding="utf-8-sig")
-        frame.columns = [c.strip().lower().replace(" ", "_") for c in frame.columns]
-        if "datetime" not in frame.columns:
-            return None
-        stamps = pd.to_datetime(frame["datetime"], errors="coerce").dropna()
-        if stamps.empty:
-            return None
-        return stamps.min().strftime("%Y-%m-%d"), stamps.max().strftime("%Y-%m-%d")
-    except Exception:
+
+def _last_reading(path: str | None):
+    """Earliest of the per-department last readings (the load forecast of each department
+    starts 15 min after its own last reading, ForecastHorizonPiece). None if unreadable."""
+    stamps = _read_load_stamps(path)
+    if stamps is None:
         return None
+    if "department_id" in stamps.columns:
+        return stamps.groupby("department_id")["datetime"].max().min().to_pydatetime()
+    return stamps["datetime"].max().to_pydatetime()
 
 
 DEFAULT_SITE_TIMEZONE = "Europe/Bratislava"
 PLAN_FORECAST_DAYS = 2  # planning day D and D+1 (local site days)
-
-
-def _last_day_of_csv(path: str | None) -> date | None:
-    """Last calendar day with data in a CSV with a datetime column (site local time)."""
-    window = _window_from_load_csv(path)
-    return date.fromisoformat(window[1]) if window else None
 
 
 def _resolve_plan_day(
@@ -287,25 +312,34 @@ def _resolve_plan_day(
     reference_csv: str | None,
     load_csv: str | None,
     end_date: str,
-) -> tuple[date, str]:
+) -> tuple[date, str, datetime | None]:
     """DD-17: planning day = explicit run parameter, else the day after the last meter reading.
 
     Order: plan_day -> plan_day_reference_csv -> load_csv -> end_date (+1 day, legacy).
-    Returns the day and where it came from (written to the coverage report).
+    Returns the day, where it came from and the last meter reading (or None). The last
+    reading matters when its day is incomplete: the load forecast then starts on that
+    day already, and the PV forecast has to cover it too (Copilot review #9).
     """
+    last = None
+    for path in (reference_csv, load_csv):
+        if path:
+            last = _last_reading(path)
+            if last is not None:
+                break
     if plan_day and str(plan_day).strip():
         try:
-            return date.fromisoformat(str(plan_day).strip()), "plan_day"
+            return date.fromisoformat(str(plan_day).strip()), "plan_day", last
         except ValueError as exc:
             raise ValueError(f"ALN-001: plan_day must be YYYY-MM-DD, got {plan_day!r}") from exc
     for label, path in (("plan_day_reference_csv", reference_csv), ("load_csv", load_csv)):
         if path:
-            last = _last_day_of_csv(path)
-            if last is None:
+            last_here = _last_reading(path)
+            if last_here is None:
                 raise ValueError(f"ALN-001: {label} {path} is missing or has no datetime column – "
                                  "cannot derive the planning day")
-            return last + timedelta(days=1), f"{label} (last day {last.isoformat()} + 1)"
-    return date.fromisoformat(str(end_date)) + timedelta(days=1), "end_date + 1 (legacy, no reference CSV)"
+            day = last_here.date()
+            return day + timedelta(days=1), f"{label} (last reading {last_here:%Y-%m-%d %H:%M} + 1 day)", last_here
+    return date.fromisoformat(str(end_date)) + timedelta(days=1), "end_date + 1 (legacy, no reference CSV)", None
 
 
 def _site_timezone(explicit: str | None, cfg: dict | None) -> str:
@@ -323,6 +357,11 @@ def _records_to_local(records: list[dict[str, Any]], tz: str) -> list[dict[str, 
     Solar geometry and PVOUT were computed on the UTC instants and are unchanged –
     only the time label moves to the time base of the load data, so downstream
     joins by timestamp pair weather and load of the same instant.
+
+    Known limitation (Copilot review #3): on the autumn DST day the repeated local
+    hour (02:00–02:45 in Europe/Bratislava) appears twice and is collapsed downstream,
+    as it is for the load data in the same time base. Resolved by the move to UTC
+    throughout (DD-04) together with the somes_long adapters.
     """
     from zoneinfo import ZoneInfo
 
@@ -347,26 +386,70 @@ def _expected_steps(day: date, tz: str, step_minutes: int) -> int:
     return int((end.astimezone(utc) - start.astimezone(utc)).total_seconds() // (step_minutes * 60))
 
 
+def _forecast_days(plan_day: date, last_reading: datetime | None, n_days: int = PLAN_FORECAST_DAYS) -> tuple[date, date]:
+    """Local days the forecast must cover: from the day of an incomplete last reading
+    (the load forecast starts there) through plan_day + n_days - 1."""
+    first = plan_day
+    if last_reading is not None and last_reading.date() < plan_day:
+        day_end = datetime.combine(last_reading.date(), datetime.min.time()) + timedelta(days=1)
+        if last_reading + timedelta(minutes=15) < day_end:
+            first = last_reading.date()
+    return first, plan_day + timedelta(days=n_days - 1)
+
+
+def _utc_date_range(first_day: date, last_day: date, tz: str) -> tuple[date, date]:
+    """UTC dates covering local [first_day 00:00, last_day 24:00) – any offset (Copilot review #4)."""
+    from zoneinfo import ZoneInfo
+
+    z, utc = ZoneInfo(tz), ZoneInfo("UTC")
+    start = datetime(first_day.year, first_day.month, first_day.day, tzinfo=z).astimezone(utc)
+    nxt = last_day + timedelta(days=1)
+    end = (datetime(nxt.year, nxt.month, nxt.day, tzinfo=z) - timedelta(minutes=1)).astimezone(utc)
+    return start.date(), end.date()
+
+
 def _select_plan_days(
-    records: list[dict[str, Any]], plan_day: date, tz: str, n_days: int = PLAN_FORECAST_DAYS
+    records: list[dict[str, Any]],
+    plan_day: date,
+    tz: str,
+    n_days: int = PLAN_FORECAST_DAYS,
+    last_reading: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Keep local days plan_day .. plan_day+n_days-1; the planning day itself must be complete (ALN-001)."""
-    wanted = {(plan_day + timedelta(days=k)).isoformat() for k in range(n_days)}
+    """Keep the local days the plan needs; the planning day must be complete and, when the
+    last meter day is incomplete, the rest of that day as well (ALN-001)."""
+    first_day, last_day = _forecast_days(plan_day, last_reading, n_days)
+    wanted = set()
+    d = first_day
+    while d <= last_day:
+        wanted.add(d.isoformat())
+        d += timedelta(days=1)
     kept = [r for r in records if r["datetime"][:10] in wanted]
-    day_rows = [r for r in kept if r["datetime"][:10] == plan_day.isoformat()]
     stamps = sorted({r["datetime"] for r in records})
     if len(stamps) >= 2:
         step = int((datetime.fromisoformat(stamps[1]) - datetime.fromisoformat(stamps[0])).total_seconds() // 60)
     else:
         step = 15
-    expected = _expected_steps(plan_day, tz, max(step, 1))
+    step = max(step, 1)
+    found = sorted({r["datetime"][:10] for r in records})
+    found_txt = f"{found[0]} .. {found[-1]}" if found else "-"
+    day_rows = [r for r in kept if r["datetime"][:10] == plan_day.isoformat()]
+    expected = _expected_steps(plan_day, tz, step)
     if len(day_rows) < expected:
-        found = sorted({r["datetime"][:10] for r in records})
         raise ValueError(
             f"ALN-001: weather forecast for planning day {plan_day.isoformat()} is incomplete "
-            f"({len(day_rows)} of {expected} steps at {step} min, local {tz}); "
-            f"days in the forecast: {found[0] if found else '-'} .. {found[-1] if found else '-'}"
+            f"({len(day_rows)} of {expected} steps at {step} min, local {tz}); days in the forecast: {found_txt}"
         )
+    if first_day < plan_day and last_reading is not None:
+        after = last_reading.strftime("%Y-%m-%d %H:%M:%S")
+        rest = [r for r in kept if r["datetime"][:10] == first_day.isoformat() and r["datetime"] > after]
+        day_end = datetime.combine(first_day, datetime.min.time()) + timedelta(days=1)
+        need = int((day_end - last_reading).total_seconds() // (step * 60))
+        need = need - 1 if (day_end - last_reading).total_seconds() % (step * 60) == 0 else need
+        if len(rest) < need:
+            raise ValueError(
+                f"ALN-001: weather forecast misses the rest of the last meter day {first_day.isoformat()} "
+                f"after {last_reading:%H:%M} ({len(rest)} of {need} steps); days in the forecast: {found_txt}"
+            )
     return kept
 
 
@@ -509,15 +592,15 @@ class OpenMeteoPVDataPiece(BasePiece):
             # the last meter reading or an explicit plan_day – not for end_date + 1.
             # G30: weather is fetched in UTC and the file is written in site local time,
             # the time base of the load forecast it is joined with.
-            plan_day, plan_day_source = _resolve_plan_day(
+            plan_day, plan_day_source, last_reading = _resolve_plan_day(
                 _field("plan_day"), _field("plan_day_reference_csv"), _field("load_csv"), end_date
             )
             site_tz = _site_timezone(_field("site_timezone"), cfg)
             if plan_day_source.startswith("end_date"):
                 self.logger.warning("Planning day %s taken from end_date + 1 – set plan_day or "
                                     "plan_day_reference_csv (DD-17)", plan_day)
-            utc_start = plan_day - timedelta(days=1)
-            utc_end = plan_day + timedelta(days=PLAN_FORECAST_DAYS - 1)
+            first_day, last_day = _forecast_days(plan_day, last_reading)
+            utc_start, utc_end = _utc_date_range(first_day, last_day, site_tz)
             if utc_end >= date.today():
                 forecast_series = _fetch_open_meteo_forecast(
                     latitude, longitude, start_date=utc_start.isoformat(), end_date=utc_end.isoformat()
@@ -532,6 +615,7 @@ class OpenMeteoPVDataPiece(BasePiece):
                 _records_to_local(_build_records(forecast_series, latitude, longitude, spec), site_tz),
                 plan_day,
                 site_tz,
+                last_reading=last_reading,
             )
             forecast_file_path = str(Path(self.results_path) / f"open_meteo_forecast.{output_format}")
             if output_format == "json":
@@ -549,6 +633,8 @@ class OpenMeteoPVDataPiece(BasePiece):
             plan_info = {
                 "plan_day": plan_day.isoformat(),
                 "plan_day_source": plan_day_source,
+                "last_meter_reading": last_reading.strftime("%Y-%m-%d %H:%M:%S") if last_reading else None,
+                "forecast_local_days": [first_day.isoformat(), last_day.isoformat()],
                 "site_timezone": site_tz,
                 "forecast_time_base": "site local time (fetched in UTC, G30)",
                 "forecast_api": forecast_api,

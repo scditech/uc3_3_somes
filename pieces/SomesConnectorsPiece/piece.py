@@ -147,25 +147,58 @@ class SomesConnectorsPiece(BasePiece):
                 overwrite_existing=False,
                 allow_demo=bool(input_data.allow_demo_fallback),
             )
-            if not bool(input_data.allow_demo_fallback):
-                grid_file = src / CONNECTOR_FILES["grid_constraints"]
-                if not grid_file.is_file():
-                    raise ValueError(
-                        "G19: grid_constraints.json is missing and allow_demo_fallback=false. "
-                        "Put the site connection limits in inputs/connectors/ or scenario.yaml grid.*"
-                    )
+            allow_demo = bool(input_data.allow_demo_fallback)
+            demo_keys = demo_generated_keys(src) if not allow_demo else set()
             for key in provenance:
                 provenance[key].setdefault("source", "demo")
 
             # Publish resolved connector files into the piece results directory.
+            # Copilot review #8: with the fallback off, files marked as synthetic by an
+            # earlier run are never published.
             for key, name in CONNECTOR_FILES.items():
                 src_path = src / name
-                if not src_path.is_file():
+                if not src_path.is_file() or key in demo_keys:
                     continue
                 target = out_dir / name
                 if src_path.resolve() != target.resolve():
                     target.write_bytes(src_path.read_bytes())
                 files[key] = target
+
+            if not allow_demo:
+                grid_key, flex_key = "grid_constraints", "flexible_loads"
+                grid_out = out_dir / CONNECTOR_FILES[grid_key]
+                if grid_key not in files:
+                    # Copilot review #10 (G19): limits from scenario_yaml grid.* / mrk.* are valid
+                    grid_cfg = (cfg or {}).get("grid") or {}
+                    mrk_cfg = (cfg or {}).get("mrk") or {}
+                    has_import = grid_cfg.get("import_limit_kw") is not None or mrk_cfg.get("contract_kw") is not None
+                    if not (has_import and grid_cfg.get("export_limit_kw") is not None):
+                        why = "is marked as a demo fixture" if grid_key in demo_keys else "is missing"
+                        raise ValueError(
+                            f"G19: grid_constraints.json {why} and allow_demo_fallback=false, and scenario.yaml "
+                            "has no grid limits (grid.import_limit_kw or mrk.contract_kw, and grid.export_limit_kw). "
+                            "Put the site connection limits in inputs/connectors/ or in scenario.yaml."
+                        )
+                    from pieces.common_somes.connectors import load_grid_constraints
+
+                    limits = load_grid_constraints(None, cfg)
+                    limits.update({"format": "somes_grid_constraints_v1", "source": "scenario_yaml"})
+                    grid_out.write_text(json.dumps(limits, indent=2), encoding="utf-8")
+                    files[grid_key] = grid_out
+                    provenance[grid_key] = {"source": "scenario_yaml", "detail": "grid.* / mrk.* of scenario_yaml"}
+                    _log("grid_constraints.json written from scenario_yaml limits")
+                if flex_key not in files:
+                    # Copilot review #11 / DD-18: no flexible loads configured = explicit empty list,
+                    # so downstream staging never points to a missing file.
+                    flex_out = out_dir / CONNECTOR_FILES[flex_key]
+                    flex_out.write_text(json.dumps({
+                        "format": "somes_flexible_loads_v1",
+                        "loads": [],
+                        "notes": "No flexible loads configured for the site (DD-18); written by SomesConnectorsPiece.",
+                    }, indent=2), encoding="utf-8")
+                    files[flex_key] = flex_out
+                    provenance[flex_key] = {"source": "empty", "detail": "no flexible loads configured"}
+                    _log("flexible_loads.json: none configured – empty list written")
 
             prices_out = out_dir / CONNECTOR_FILES["prices_history"]
             if prices_out.is_file() and "prices_history" not in provenance:

@@ -73,7 +73,14 @@ class FlexibleLoadSchedulePiece(BasePiece):
                 cfg = yaml.safe_load(Path(input_data.scenario_yaml).read_text(encoding="utf-8")) or {}
             dt_h = float((cfg.get("timestep_minutes") or 15)) / 60.0
 
-            base = pd.to_numeric(load_df["load_kw"], errors="coerce").to_numpy(dtype=float) if "load_kw" in load_df.columns else None
+            # Copilot review #1: the base forecast must exist (load_kw, or load_mw converted)
+            if "load_kw" in load_df.columns:
+                base = pd.to_numeric(load_df["load_kw"], errors="coerce").to_numpy(dtype=float)
+            elif "load_mw" in load_df.columns:
+                base = pd.to_numeric(load_df["load_mw"], errors="coerce").to_numpy(dtype=float) * 1000.0
+            else:
+                raise ValueError(f"load_csv {input_data.load_csv} has neither load_kw nor load_mw – "
+                                 "the energy-neutral shift needs the base load forecast (DD-18)")
             # DD-18/G12: posun je energeticky neutrálny voči predpovedi spotreby
             plan, activation = schedule_flexible_loads(load_df["datetime"], price, loads, dt_h=dt_h, base_load_kw=base)
             plan_path = out_dir / "flexible_load_schedule.csv"
