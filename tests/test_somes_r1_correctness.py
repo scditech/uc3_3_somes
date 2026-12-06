@@ -179,8 +179,114 @@ def test_flexible_shift_baseline_start_and_shortfall_g12():
     assert list(removed[removed > 0].index.strftime("%H:%M")) == ["18:00", "18:15", "18:30", "18:45"]
     assert act.loc[0, "removed_from_base_kwh"] == 4.0 and act.loc[0, "reason"] == ""
 
-    # base too small to absorb the block -> reported, never negative
+    # base too small to absorb the block -> not scheduled, forecast unchanged (Copilot review #7)
     plan, act = schedule_flexible_loads(_day(), price, [load], base_load_kw=np.full(96, 1.0))
-    assert act.loc[0, "removed_from_base_kwh"] == 1.0 and act.loc[0, "shifted_energy_kwh"] == 4.0
+    assert not bool(act.loc[0, "scheduled"]) and act.loc[0, "shifted_energy_kwh"] == 0.0
     assert "len 1.00 z 4.00 kWh" in act.loc[0, "reason"]
-    assert float((1.0 + plan["flexible_net_kw"]).min()) >= 0.0
+    assert float(plan["flexible_net_kw"].abs().sum()) == 0.0
+
+
+def test_baseline_start_exact_clock_time_in_rolling_horizon_review6():
+    """Copilot review #6: horizon from noon – 06:00 of the next day is used, not noon."""
+    from pieces.common_somes.architecture import schedule_flexible_loads
+
+    idx = pd.Series(pd.date_range("2026-10-15 12:00", periods=96, freq="15min"))
+    load = {"load_id": "tc", "flexible_kw": 2.0, "duration_hours": 1.0, "earliest_start": "00:00",
+            "latest_end": "23:59", "baseline_start": "06:00"}
+    plan, act = schedule_flexible_loads(idx, np.full(96, 0.1), [load], base_load_kw=np.full(96, 5.0))
+    removed = plan.set_index("datetime")["flexible_removed_kw"]
+    assert list(removed[removed > 0].index.strftime("%d %H:%M")) == ["16 06:00", "16 06:15", "16 06:30", "16 06:45"]
+    # baseline time cut off by the end of the horizon -> not scheduled
+    load["baseline_start"] = "11:30"
+    plan, act = schedule_flexible_loads(idx, np.full(96, 0.1), [load], base_load_kw=np.full(96, 5.0))
+    assert not bool(act.loc[0, "scheduled"]) and float(plan["flexible_net_kw"].abs().sum()) == 0.0
+
+
+def _connector_inputs(d: Path) -> None:
+    t = pd.date_range("2026-10-15", periods=8, freq="15min")
+    pd.DataFrame({"datetime": t, "ghi_wm2": 100.0, "temp_c": 10.0, "wind_ms": 2.0}).to_csv(d / "weather_forecast.csv", index=False)
+    pd.DataFrame({"datetime": t, "pv_kw_measured": 1.0}).to_csv(d / "pv_production_measurements.csv", index=False)
+    pd.DataFrame({"datetime": t, "soc_pct": 50.0, "power_kw": 0.0}).to_csv(d / "bess_telemetry.csv", index=False)
+    pd.DataFrame({"datetime": t, "price_eur_kwh": 0.1}).to_csv(d / "prices.csv", index=False)
+
+
+def _run_connectors(tmp_path: Path, scenario: str):
+    from pieces.SomesConnectorsPiece.models import InputModel
+    from pieces.SomesConnectorsPiece.piece import SomesConnectorsPiece
+
+    src = tmp_path / "connectors"
+    src.mkdir(exist_ok=True)
+    _connector_inputs(src)
+    scen = tmp_path / "scenario.yaml"
+    scen.write_text(scenario, encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir(exist_ok=True)
+    piece = SomesConnectorsPiece()
+    piece.results_path = str(out)
+    data = InputModel(connectors_dir=str(src), scenario_yaml=str(scen),
+                      weather_api_enabled=False, prices_api_enabled=False)
+    return piece.piece_function(data, None), src, out
+
+
+SCEN_GRID = "site: {latitude: 48.17, longitude: 17.07}\nmrk: {contract_kw: 50}\ngrid: {export_limit_kw: 25}\n"
+
+
+def test_connectors_grid_from_scenario_and_empty_flex_review10_11(tmp_path: Path):
+    """Copilot review #10: scenario grid limits are valid; #11: no flexible_loads.json -> empty list file."""
+    res, _src, out = _run_connectors(tmp_path, SCEN_GRID)
+    grid = json.loads(Path(res.grid_constraints_json).read_text(encoding="utf-8"))
+    assert grid["import_limit_kw"] == 50.0 and grid["export_limit_kw"] == 25.0 and grid["source"] == "scenario_yaml"
+    flex = json.loads(Path(res.flexible_loads_json).read_text(encoding="utf-8"))
+    assert flex["loads"] == []
+
+
+def test_connectors_without_grid_limits_fail_g19(tmp_path: Path):
+    import pytest
+
+    with pytest.raises(ValueError, match="G19"):
+        _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
+
+
+def test_connectors_ignore_demo_marked_files_review8(tmp_path: Path):
+    """Copilot review #8: demo grid/flex left by an earlier run are not published with fallback off."""
+    from pieces.common_somes.connectors import DEMO_MARKER
+
+    src = tmp_path / "connectors"
+    src.mkdir()
+    generate_demo_connectors(src, allow_demo=True, overwrite_existing=False)
+    # only grid and flex stay synthetic; the data CSVs are replaced by real files below
+    (src / DEMO_MARKER).write_text(json.dumps({"keys": ["flexible_loads", "grid_constraints"]}), encoding="utf-8")
+    res, _src, out = _run_connectors(tmp_path, SCEN_GRID)
+    grid = json.loads(Path(res.grid_constraints_json).read_text(encoding="utf-8"))
+    assert grid["import_limit_kw"] == 50.0  # not the demo 420 kW
+    assert json.loads(Path(res.flexible_loads_json).read_text(encoding="utf-8"))["loads"] == []  # not the demo loads
+    assert "grid_constraints" not in generate_demo_connectors(src, overwrite_existing=False)
+
+
+def test_connectors_grid_file_without_limits_fails_g19(tmp_path: Path):
+    """PR #2 review: an existing grid_constraints.json without limits must not fall back to 420/350 kW."""
+    import pytest
+
+    src = tmp_path / "connectors"
+    src.mkdir()
+    (src / "grid_constraints.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="G19: grid_constraints.json has no import/export limit"):
+        _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
+    # limits in the file (nested under "grid") are enough without scenario limits
+    (src / "grid_constraints.json").write_text(
+        json.dumps({"grid": {"import_limit_kw": 40, "export_limit_kw": 0}}), encoding="utf-8")
+    res, _src, _out = _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
+    assert Path(res.grid_constraints_json).is_file()
+
+
+def test_connectors_grid_file_not_an_object_fails_g19(tmp_path: Path):
+    """PR #2 review: valid JSON that is not an object gives the G19 error, not AttributeError."""
+    import pytest
+
+    src = tmp_path / "connectors"
+    src.mkdir()
+    for content, msg in (("[1, 2]", "is not a JSON object"), ('"limits"', "is not a JSON object"),
+                         ("null", "has no import/export limit")):
+        (src / "grid_constraints.json").write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=f"G19: grid_constraints.json {msg}"):
+            _run_connectors(tmp_path, SCEN_GRID.replace("mrk: {contract_kw: 50}\ngrid: {export_limit_kw: 25}\n", ""))

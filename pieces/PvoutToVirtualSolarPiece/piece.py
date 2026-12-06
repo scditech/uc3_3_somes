@@ -196,7 +196,31 @@ class PvoutToVirtualSolarPiece(BasePiece):
                 f"of the load forecast; forecast days found: {', '.join(fc_days) or 'none'}. "
                 "Check plan_day of OpenMeteoPVDataPiece (node 200)."
             )
+        # Copilot review #5: a coarser forecast grid (e.g. hourly against 15 min) would
+        # leave most steps at 0 kW; checked per load day so one good day cannot hide another.
+        load_ts = pd.to_datetime(pd.Series(load_index.values))
+        fc_ts = pd.Series(pd.to_datetime(series.index))
+
+        def _step_min(ts: pd.Series) -> float:
+            d = ts.sort_values().diff().dropna()
+            return float(d.median().total_seconds() / 60) if not d.empty else 0.0
+
+        load_step, fc_step = _step_min(load_ts), _step_min(fc_ts)
+        if load_step and fc_step and fc_step > load_step:
+            raise ValueError(
+                f"ALN-001: PV forecast step {fc_step:g} min is coarser than the load step {load_step:g} min "
+                "– zero-filling would drop PV energy; provide a forecast on the load grid"
+            )
         aligned = series.reindex(load_index.values)
+        hit = pd.Series(aligned.notna().to_numpy(), index=load_ts.dt.date.to_numpy())
+        for day in sorted(set(load_ts.dt.date)):
+            day_load = load_ts[load_ts.dt.date == day]
+            in_range = fc_ts[(fc_ts >= day_load.min()) & (fc_ts <= day_load.max())]
+            if len(in_range) and not bool(hit[hit.index == day].any()):
+                raise ValueError(
+                    f"ALN-001: PV forecast covers {day} but no timestamp matches the load forecast "
+                    "(different time grid or time base?)"
+                )
         matched = int(aligned.notna().sum())
         if matched == 0:
             raise ValueError(

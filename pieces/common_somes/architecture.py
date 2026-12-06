@@ -341,8 +341,10 @@ def schedule_flexible_loads(
       * ``baseline_start`` (HH:MM) of the load if configured – its usual run time, or
       * otherwise spread over the allowed window [earliest_start, latest_end]
         in proportion to the remaining base forecast (uniformly without a forecast).
-    Removal never pushes the base below 0 kW; if the base cannot absorb the whole
-    block, the remainder is reported (``removed_from_base_kwh`` < ``shifted_energy_kwh``).
+    ``baseline_start`` is matched by exact clock time within the horizon. Removal never
+    pushes the base below 0 kW; if the full energy cannot be removed (base too small,
+    baseline time not in the horizon or cut off), the load is not scheduled and the
+    forecast stays unchanged (``scheduled`` False with the reason).
 
     Schedule columns: flexible_load_kw (added block), flexible_removed_kw (removed
     from the base), flexible_net_kw = added − removed (to apply to the forecast).
@@ -400,13 +402,14 @@ def schedule_flexible_loads(
             )
             continue
         best_i = min(eligible, key=lambda i: float(np.mean(price[i : i + steps])))
-        schedule_kw[best_i : best_i + steps] += flex_kw
         energy = flex_kw * steps * dt_h
 
         # Energy-neutral shift: odober rovnakú energiu zo základnej predpovede.
         if load.get("baseline_start"):
+            # Copilot review #6: the configured clock time itself (e.g. 06:00 of the next
+            # day in a horizon starting at noon), not the first step after it.
             b_min = _hhmm_to_min(load.get("baseline_start"), "00:00")
-            b_i = next((i for i in range(n) if int(mins[i]) >= b_min), None)
+            b_i = next((i for i in range(n) if int(mins[i]) == b_min), None)
             target = np.zeros(n, dtype=float)
             if b_i is not None:
                 target[b_i : min(b_i + steps, n)] = flex_kw
@@ -418,17 +421,34 @@ def schedule_flexible_loads(
                 weights = base_left * window
             target = (energy / dt_h) * weights / weights.sum() if weights.sum() > 0 else np.zeros(n)
             rule = f"window [{earliest}, {latest}] " + ("proportional to base forecast" if base_left is not None else "uniform")
-        if base_left is not None:
-            take = np.minimum(target, base_left)
-            base_left = base_left - take
-        else:
-            take = target
-        removed_kw += take
+        take = np.minimum(target, base_left) if base_left is not None else target
         removed = float(take.sum() * dt_h)
-        reason = ""
         if removed + 1e-6 < energy:
-            reason = (f"základná predpoveď pokryla len {removed:.2f} z {energy:.2f} kWh posunutého bloku "
-                      "– zvyšok je navyše (posun nie je úplne energeticky neutrálny)")
+            # Copilot review #7: a shift that cannot remove its full energy from the base
+            # forecast is not energy-neutral – it is not scheduled and the forecast is unchanged.
+            rows.append(
+                {
+                    "load_id": load.get("load_id"),
+                    "name": load.get("name"),
+                    "flexible_kw": flex_kw,
+                    "start_datetime": None,
+                    "end_datetime": None,
+                    "duration_hours": duration_h,
+                    "mean_price_eur_kwh": None,
+                    "priority": load.get("priority"),
+                    "scheduled": False,
+                    "reason": (f"posun nie je energeticky neutrálny: zo základnej predpovede sa dá odobrať len "
+                               f"{removed:.2f} z {energy:.2f} kWh ({rule}) – záťaž sa neplánuje"),
+                    "shifted_energy_kwh": 0.0,
+                    "removed_from_base_kwh": 0.0,
+                    "baseline_rule": rule,
+                }
+            )
+            continue
+        schedule_kw[best_i : best_i + steps] += flex_kw
+        if base_left is not None:
+            base_left = base_left - take
+        removed_kw += take
         rows.append(
             {
                 "load_id": load.get("load_id"),
@@ -440,7 +460,7 @@ def schedule_flexible_loads(
                 "mean_price_eur_kwh": float(np.mean(price[best_i : best_i + steps])),
                 "priority": load.get("priority"),
                 "scheduled": True,
-                "reason": reason,
+                "reason": "",
                 "shifted_energy_kwh": round(energy, 4),
                 "removed_from_base_kwh": round(removed, 4),
                 "baseline_rule": rule,

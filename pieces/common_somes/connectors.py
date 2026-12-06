@@ -148,7 +148,9 @@ def generate_demo_connectors(
         written["bess_telemetry"] = bess_path
 
     grid_path = out_dir / CONNECTOR_FILES["grid_constraints"]
-    if grid_path.is_file():
+    # Copilot review #8: a file marked as synthetic is not returned when demo data is not allowed
+    marked = demo_generated_keys(out_dir) if not allow_demo else set()
+    if grid_path.is_file() and "grid_constraints" not in marked:
         written["grid_constraints"] = grid_path
     elif allow_demo:
         grid_path.write_text(
@@ -173,7 +175,7 @@ def generate_demo_connectors(
         written["grid_constraints"] = grid_path
 
     flex_path = out_dir / CONNECTOR_FILES["flexible_loads"]
-    if flex_path.is_file():
+    if flex_path.is_file() and "flexible_loads" not in marked:
         written["flexible_loads"] = flex_path
     elif allow_demo:
         flex_path.write_text(
