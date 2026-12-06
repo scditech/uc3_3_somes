@@ -1,7 +1,7 @@
 Import tento jeden subor: UC3.3_SOMES.json
 
 Pieces repo: https://github.com/scditech/uc3_3_somes
-Image: ghcr.io/scditech/uc3_3_somes:0.3.4-group0
+Image: ghcr.io/scditech/uc3_3_somes:0.4.0-group0 (release R1)
 29 nodov, sekvencne, 2 GiB na pod.
 
 Lokalne cesty (ako zeleny slim beh):
@@ -10,6 +10,11 @@ Lokalne cesty (ako zeleny slim beh):
   /home/shared_storage/somes/scenario.yaml
   /home/shared_storage/somes/connectors
   /home/shared_storage/somes/model_registry
+  /home/shared_storage/somes/measured_last_day.csv
+
+Od 0.4.0: uzol 200 plan_day_reference_csv = /home/shared_storage/somes/slim/load.csv
+(planovaci den = den po poslednom merani); connectors/grid_constraints.json musi mat
+import_limit_kw aj export_limit_kw (alebo scenario.yaml), inak G19.
 
 OneData import ostava v GitLab uc3/workflows.
 
