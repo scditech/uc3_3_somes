@@ -277,3 +277,16 @@ def test_connectors_grid_file_without_limits_fails_g19(tmp_path: Path):
         json.dumps({"grid": {"import_limit_kw": 40, "export_limit_kw": 0}}), encoding="utf-8")
     res, _src, _out = _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
     assert Path(res.grid_constraints_json).is_file()
+
+
+def test_connectors_grid_file_not_an_object_fails_g19(tmp_path: Path):
+    """PR #2 review: valid JSON that is not an object gives the G19 error, not AttributeError."""
+    import pytest
+
+    src = tmp_path / "connectors"
+    src.mkdir()
+    for content, msg in (("[1, 2]", "is not a JSON object"), ('"limits"', "is not a JSON object"),
+                         ("null", "has no import/export limit")):
+        (src / "grid_constraints.json").write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=f"G19: grid_constraints.json {msg}"):
+            _run_connectors(tmp_path, SCEN_GRID.replace("mrk: {contract_kw: 50}\ngrid: {export_limit_kw: 25}\n", ""))

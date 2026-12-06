@@ -180,6 +180,10 @@ class SomesConnectorsPiece(BasePiece):
                         raw_grid = json.loads(Path(files[grid_key]).read_text(encoding="utf-8")) or {}
                     except (json.JSONDecodeError, OSError) as exc:
                         raise ValueError(f"G19: grid_constraints.json is not valid JSON: {exc}") from exc
+                    if not isinstance(raw_grid, dict):
+                        raise ValueError(
+                            f"G19: grid_constraints.json is not a JSON object ({type(raw_grid).__name__})"
+                        )
                     nested = raw_grid.get("grid") if isinstance(raw_grid.get("grid"), dict) else {}
                     merged_grid = {**nested, **{k: v for k, v in raw_grid.items() if k != "grid"}}
                     has_import = has_import or merged_grid.get("import_limit_kw") is not None
