@@ -301,31 +301,75 @@ def build_technical_validation_bundle(
     }
 
 
+FLEX_ACTIVATION_COLUMNS = [
+    "load_id",
+    "name",
+    "flexible_kw",
+    "start_datetime",
+    "end_datetime",
+    "duration_hours",
+    "mean_price_eur_kwh",
+    "priority",
+    "scheduled",
+    "reason",
+    "shifted_energy_kwh",
+    "removed_from_base_kwh",
+    "baseline_rule",
+]
+FLEX_SCHEDULE_COLUMNS = ["datetime", "flexible_load_kw", "flexible_removed_kw", "flexible_net_kw"]
+
+
+def _hhmm_to_min(value: Any, default: str) -> int:
+    h, m = [int(x) for x in str(value or default).split(":")[:2]]
+    return h * 60 + m
+
+
 def schedule_flexible_loads(
     datetimes: pd.Series,
     price: np.ndarray,
     loads: list[dict[str, Any]],
     *,
     dt_h: float = 0.25,
+    base_load_kw: np.ndarray | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Shift flexible loads into cheapest windows inside allowed time bands."""
+    """Shift flexible loads into cheapest windows inside allowed time bands.
+
+    DD-18 / G37: an empty load list is valid – both outputs keep their header.
+    DD-18 / G12 (energy-neutral shift): the base load forecast already contains the
+    flexible appliance, so the energy of each scheduled block is *moved*, not added.
+    The same energy is removed from the base forecast at
+      * ``baseline_start`` (HH:MM) of the load if configured – its usual run time, or
+      * otherwise spread over the allowed window [earliest_start, latest_end]
+        in proportion to the remaining base forecast (uniformly without a forecast).
+    Removal never pushes the base below 0 kW; if the base cannot absorb the whole
+    block, the remainder is reported (``removed_from_base_kwh`` < ``shifted_energy_kwh``).
+
+    Schedule columns: flexible_load_kw (added block), flexible_removed_kw (removed
+    from the base), flexible_net_kw = added − removed (to apply to the forecast).
+    """
     idx = pd.DatetimeIndex(pd.to_datetime(datetimes))
     n = len(idx)
+    dt_h = max(float(dt_h), 1e-9)
     schedule_kw = np.zeros(n, dtype=float)
+    removed_kw = np.zeros(n, dtype=float)
+    if base_load_kw is not None:
+        base_left = np.clip(np.nan_to_num(np.asarray(base_load_kw, dtype=float)[:n], nan=0.0), 0.0, None)
+        if len(base_left) < n:
+            base_left = np.concatenate([base_left, np.zeros(n - len(base_left))])
+    else:
+        base_left = None
+    mins = (idx.hour * 60 + idx.minute).astype(int) if n else np.array([], dtype=int)
     rows: list[dict[str, Any]] = []
     for load in loads:
         flex_kw = float(load.get("flexible_kw") or 0.0)
         if flex_kw <= 0:
             continue
         duration_h = float(load.get("duration_hours") or 1.0)
-        steps = max(1, int(round(duration_h / max(dt_h, 1e-9))))
+        steps = max(1, int(round(duration_h / dt_h)))
         earliest = str(load.get("earliest_start") or "00:00")
         latest = str(load.get("latest_end") or "23:59")
-        e_h, e_m = [int(x) for x in earliest.split(":")[:2]]
-        l_h, l_m = [int(x) for x in latest.split(":")[:2]]
-        e_min = e_h * 60 + e_m
-        l_min = l_h * 60 + l_m
-        mins = (idx.hour * 60 + idx.minute).astype(int)
+        e_min = _hhmm_to_min(earliest, "00:00")
+        l_min = _hhmm_to_min(latest, "23:59")
         # P5/SOM-E01-US14 (G11): celý beh flexibilnej záťaže musí ležať v okne
         # [earliest_start, latest_end] — kontroluje sa začiatok aj koniec behu,
         # nielen začiatok.
@@ -349,11 +393,42 @@ def schedule_flexible_loads(
                     "priority": load.get("priority"),
                     "scheduled": False,
                     "reason": f"beh {duration_h:.2f} h sa nezmestí do okna [{earliest}, {latest}]",
+                    "shifted_energy_kwh": 0.0,
+                    "removed_from_base_kwh": 0.0,
+                    "baseline_rule": "",
                 }
             )
             continue
         best_i = min(eligible, key=lambda i: float(np.mean(price[i : i + steps])))
         schedule_kw[best_i : best_i + steps] += flex_kw
+        energy = flex_kw * steps * dt_h
+
+        # Energy-neutral shift: odober rovnakú energiu zo základnej predpovede.
+        if load.get("baseline_start"):
+            b_min = _hhmm_to_min(load.get("baseline_start"), "00:00")
+            b_i = next((i for i in range(n) if int(mins[i]) >= b_min), None)
+            target = np.zeros(n, dtype=float)
+            if b_i is not None:
+                target[b_i : min(b_i + steps, n)] = flex_kw
+            rule = f"baseline_start {load.get('baseline_start')}"
+        else:
+            window = np.array([e_min <= int(m) <= l_min for m in mins], dtype=bool)
+            weights = window.astype(float)
+            if base_left is not None and (base_left * window).sum() > 0:
+                weights = base_left * window
+            target = (energy / dt_h) * weights / weights.sum() if weights.sum() > 0 else np.zeros(n)
+            rule = f"window [{earliest}, {latest}] " + ("proportional to base forecast" if base_left is not None else "uniform")
+        if base_left is not None:
+            take = np.minimum(target, base_left)
+            base_left = base_left - take
+        else:
+            take = target
+        removed_kw += take
+        removed = float(take.sum() * dt_h)
+        reason = ""
+        if removed + 1e-6 < energy:
+            reason = (f"základná predpoveď pokryla len {removed:.2f} z {energy:.2f} kWh posunutého bloku "
+                      "– zvyšok je navyše (posun nie je úplne energeticky neutrálny)")
         rows.append(
             {
                 "load_id": load.get("load_id"),
@@ -365,11 +440,32 @@ def schedule_flexible_loads(
                 "mean_price_eur_kwh": float(np.mean(price[best_i : best_i + steps])),
                 "priority": load.get("priority"),
                 "scheduled": True,
-                "reason": "",
+                "reason": reason,
+                "shifted_energy_kwh": round(energy, 4),
+                "removed_from_base_kwh": round(removed, 4),
+                "baseline_rule": rule,
             }
         )
-    plan = pd.DataFrame({"datetime": idx, "flexible_load_kw": schedule_kw})
-    return plan, pd.DataFrame(rows)
+    plan = pd.DataFrame(
+        {
+            "datetime": idx,
+            "flexible_load_kw": schedule_kw,
+            "flexible_removed_kw": removed_kw,
+            "flexible_net_kw": schedule_kw - removed_kw,
+        },
+        columns=FLEX_SCHEDULE_COLUMNS,
+    )
+    return plan, pd.DataFrame(rows, columns=FLEX_ACTIVATION_COLUMNS)
+
+
+def read_flex_activation(path: Path | str | None) -> pd.DataFrame:
+    """Read the activation plan; a missing or header-less empty file (0.3.4, G37) = no activations."""
+    if not path or not Path(path).is_file():
+        return pd.DataFrame(columns=FLEX_ACTIVATION_COLUMNS)
+    try:
+        return pd.read_csv(path)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame(columns=FLEX_ACTIVATION_COLUMNS)
 
 
 def forecast_prices(history: pd.DataFrame, horizon_steps: int) -> pd.DataFrame:

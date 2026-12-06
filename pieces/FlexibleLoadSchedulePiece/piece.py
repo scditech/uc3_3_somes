@@ -73,16 +73,27 @@ class FlexibleLoadSchedulePiece(BasePiece):
                 cfg = yaml.safe_load(Path(input_data.scenario_yaml).read_text(encoding="utf-8")) or {}
             dt_h = float((cfg.get("timestep_minutes") or 15)) / 60.0
 
-            plan, activation = schedule_flexible_loads(load_df["datetime"], price, loads, dt_h=dt_h)
+            base = pd.to_numeric(load_df["load_kw"], errors="coerce").to_numpy(dtype=float) if "load_kw" in load_df.columns else None
+            # DD-18/G12: posun je energeticky neutrálny voči predpovedi spotreby
+            plan, activation = schedule_flexible_loads(load_df["datetime"], price, loads, dt_h=dt_h, base_load_kw=base)
             plan_path = out_dir / "flexible_load_schedule.csv"
             act_path = out_dir / "flexible_load_activation_plan.csv"
             plan.to_csv(plan_path, index=False)
             activation.to_csv(act_path, index=False)
-            meta = {"n_loads": len(loads), "n_activations": len(activation), "workflow_type": "SoMES"}
+            n_sched = int(activation["scheduled"].fillna(False).astype(bool).sum()) if len(activation) else 0
+            meta = {
+                "n_loads": len(loads),
+                "n_activations": n_sched,
+                "shifted_energy_kwh": round(float(plan["flexible_load_kw"].sum() * dt_h), 4),
+                "removed_from_base_kwh": round(float(plan["flexible_removed_kw"].sum() * dt_h), 4),
+                "net_energy_change_kwh": round(float(plan["flexible_net_kw"].sum() * dt_h), 4),
+                "workflow_type": "SoMES",
+            }
             (out_dir / "flexible_load_meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
-            _log(f"Scheduled {len(activation)} flexible loads")
+            _log(f"Scheduled {n_sched} of {len(loads)} flexible loads, net energy change "
+                 f"{meta['net_energy_change_kwh']} kWh (energy-neutral shift, DD-18)")
             _piece_out = OutputModel(
-                message=f"Flexible load schedule activations={len(activation)}",
+                message=f"Flexible load schedule activations={n_sched}",
                 flexible_load_schedule_csv=str(plan_path),
                 flexible_load_activation_csv=str(act_path),
             )
