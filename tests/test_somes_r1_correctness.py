@@ -261,3 +261,19 @@ def test_connectors_ignore_demo_marked_files_review8(tmp_path: Path):
     assert grid["import_limit_kw"] == 50.0  # not the demo 420 kW
     assert json.loads(Path(res.flexible_loads_json).read_text(encoding="utf-8"))["loads"] == []  # not the demo loads
     assert "grid_constraints" not in generate_demo_connectors(src, overwrite_existing=False)
+
+
+def test_connectors_grid_file_without_limits_fails_g19(tmp_path: Path):
+    """PR #2 review: an existing grid_constraints.json without limits must not fall back to 420/350 kW."""
+    import pytest
+
+    src = tmp_path / "connectors"
+    src.mkdir()
+    (src / "grid_constraints.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="G19: grid_constraints.json has no import/export limit"):
+        _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
+    # limits in the file (nested under "grid") are enough without scenario limits
+    (src / "grid_constraints.json").write_text(
+        json.dumps({"grid": {"import_limit_kw": 40, "export_limit_kw": 0}}), encoding="utf-8")
+    res, _src, _out = _run_connectors(tmp_path, "site: {latitude: 48.17, longitude: 17.07}\n")
+    assert Path(res.grid_constraints_json).is_file()

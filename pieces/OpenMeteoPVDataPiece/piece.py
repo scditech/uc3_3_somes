@@ -266,8 +266,12 @@ def _read_load_stamps(path: str | None):
             frame.columns = [c.strip().lower().replace(" ", "_") for c in frame.columns]
             if "datetime" not in frame.columns:
                 continue
-            cols = ["datetime"] + (["department_id"] if "department_id" in frame.columns else [])
-            frames.append(frame[cols])
+            if "department_id" not in frame.columns:
+                # same fallback as FetchEnergyDataPiece: department from the file name
+                # (PR #2 review: rows without an id must not be dropped by the groupby)
+                dept = f.stem.replace("load_", "") or "default"
+                frame["department_id"] = dept if dept != "load" else "default"
+            frames.append(frame[["datetime", "department_id"]])
         if not frames:
             return None
         out = pd.concat(frames, ignore_index=True)

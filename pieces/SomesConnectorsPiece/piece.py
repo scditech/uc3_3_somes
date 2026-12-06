@@ -167,18 +167,36 @@ class SomesConnectorsPiece(BasePiece):
             if not allow_demo:
                 grid_key, flex_key = "grid_constraints", "flexible_loads"
                 grid_out = out_dir / CONNECTOR_FILES[grid_key]
+                # G19: the import and the export limit must come from the site – from
+                # grid_constraints.json (also nested under "grid") or from scenario_yaml
+                # grid.* / mrk.* (Copilot review #10). A file without limits (e.g. {})
+                # must not fall through to the 420/350 kW defaults (PR #2 review).
+                grid_cfg = (cfg or {}).get("grid") or {}
+                mrk_cfg = (cfg or {}).get("mrk") or {}
+                has_import = grid_cfg.get("import_limit_kw") is not None or mrk_cfg.get("contract_kw") is not None
+                has_export = grid_cfg.get("export_limit_kw") is not None
+                if grid_key in files:
+                    try:
+                        raw_grid = json.loads(Path(files[grid_key]).read_text(encoding="utf-8")) or {}
+                    except (json.JSONDecodeError, OSError) as exc:
+                        raise ValueError(f"G19: grid_constraints.json is not valid JSON: {exc}") from exc
+                    nested = raw_grid.get("grid") if isinstance(raw_grid.get("grid"), dict) else {}
+                    merged_grid = {**nested, **{k: v for k, v in raw_grid.items() if k != "grid"}}
+                    has_import = has_import or merged_grid.get("import_limit_kw") is not None
+                    has_export = has_export or merged_grid.get("export_limit_kw") is not None
+                if not (has_import and has_export):
+                    if grid_key in files:
+                        why = "has no import/export limit"
+                    elif grid_key in demo_keys:
+                        why = "is marked as a demo fixture"
+                    else:
+                        why = "is missing"
+                    raise ValueError(
+                        f"G19: grid_constraints.json {why} and allow_demo_fallback=false, and scenario.yaml "
+                        "does not complete it (grid.import_limit_kw or mrk.contract_kw, and grid.export_limit_kw). "
+                        "Put the site connection limits in inputs/connectors/ or in scenario.yaml."
+                    )
                 if grid_key not in files:
-                    # Copilot review #10 (G19): limits from scenario_yaml grid.* / mrk.* are valid
-                    grid_cfg = (cfg or {}).get("grid") or {}
-                    mrk_cfg = (cfg or {}).get("mrk") or {}
-                    has_import = grid_cfg.get("import_limit_kw") is not None or mrk_cfg.get("contract_kw") is not None
-                    if not (has_import and grid_cfg.get("export_limit_kw") is not None):
-                        why = "is marked as a demo fixture" if grid_key in demo_keys else "is missing"
-                        raise ValueError(
-                            f"G19: grid_constraints.json {why} and allow_demo_fallback=false, and scenario.yaml "
-                            "has no grid limits (grid.import_limit_kw or mrk.contract_kw, and grid.export_limit_kw). "
-                            "Put the site connection limits in inputs/connectors/ or in scenario.yaml."
-                        )
                     from pieces.common_somes.connectors import load_grid_constraints
 
                     limits = load_grid_constraints(None, cfg)

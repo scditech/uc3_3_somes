@@ -137,7 +137,8 @@ def test_last_reading_over_all_files_and_departments_review2(tmp_path: Path):
     assert _last_reading(str(d)) == datetime(2026, 10, 14, 23, 45)
     pd.DataFrame({"datetime": ["2026-10-15 23:45:00"], "load_kw": [1]}).to_csv(d / "load_a.csv", index=False)
     pd.DataFrame({"datetime": ["2026-10-14 10:00:00"], "load_kw": [1]}).to_csv(d / "load_b.csv", index=False)
-    assert _last_reading(str(d)) == datetime(2026, 10, 15, 23, 45)
+    # without department_id each file is its own department (as in FetchEnergyDataPiece)
+    assert _last_reading(str(d)) == datetime(2026, 10, 14, 10, 0)
 
 
 def test_coarser_forecast_grid_is_rejected_review5(tmp_path: Path):
@@ -146,3 +147,12 @@ def test_coarser_forecast_grid_is_rejected_review5(tmp_path: Path):
     fc = pd.DataFrame({"datetime": pd.date_range("2026-10-15 00:00", periods=24, freq="1h"), "pv_kw": 5.0})
     with pytest.raises(ValueError, match="coarser than the load step"):
         PvoutToVirtualSolarPiece._align_to_load(fc, load, {})
+
+
+def test_last_reading_keeps_files_without_department_id(tmp_path: Path):
+    """PR #2 review: a file without department_id gets its id from the file name, like FetchEnergyDataPiece."""
+    d = tmp_path / "load_input"
+    d.mkdir()
+    pd.DataFrame({"datetime": ["2026-10-15 23:45:00"], "department_id": ["a"], "load_kw": [1]}).to_csv(d / "load_a.csv", index=False)
+    pd.DataFrame({"datetime": ["2026-10-14 12:00:00"], "load_kw": [1]}).to_csv(d / "load_tc.csv", index=False)
+    assert _last_reading(str(d)) == datetime(2026, 10, 14, 12, 0)
