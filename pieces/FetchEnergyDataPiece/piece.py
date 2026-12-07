@@ -12,9 +12,23 @@ except ModuleNotFoundError:
     except ModuleNotFoundError:
         od = None
 
+import json
 import pandas as pd
 from pathlib import Path
 import traceback
+
+
+def _read_somes_long_load(path: Path):
+    """(frame, report) when ``path`` is a somes_long dataset/file, else None (DD-23)."""
+    import os
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from pieces.common_somes.somes_long import read_load_frame
+
+    return read_load_frame(path, site_timezone=os.environ.get("SOMES_SITE_TIMEZONE") or None)
 
 
 def _to_numeric_series(s: pd.Series) -> pd.Series:
@@ -134,7 +148,19 @@ class FetchEnergyDataPiece(BasePiece):
             else:
                 _log(self.results_path, "[WARN] Prices CSV not found; continuing without price columns")
 
-            if load_csv.is_dir():
+            # DD-23: a somes_long dataset (e.g. reference/UMMS_SAV_ref_v1.0) is converted by the
+            # somes_long reader to the load frame of this workflow (site local time, R1).
+            somes_long = _read_somes_long_load(load_csv)
+            if somes_long is not None:
+                frame, report = somes_long
+                _log(self.results_path, "[INFO] somes_long dataset: " + json.dumps(report, ensure_ascii=False))
+                (Path(self.results_path) / "somes_long_adapter_report.json").write_text(
+                    json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+                load_df = frame.set_index("datetime")
+                part = load_df.join(prices_df, how="left").reset_index() if not prices_df.empty else load_df.reset_index()
+                load_files = []
+                merged_parts = [part]
+            elif load_csv.is_dir():
                 load_files = sorted(load_csv.glob("load*.csv"))
                 if not load_files:
                     load_files = [p for p in sorted(load_csv.glob("*.csv")) if "price" not in p.name.lower()]
@@ -142,7 +168,7 @@ class FetchEnergyDataPiece(BasePiece):
                 load_files = [load_csv]
             else:
                 load_files = []
-            if not load_files:
+            if somes_long is None and not load_files:
                 message = f"No load CSV files found at: {load_csv}"
                 _log(self.results_path, f"[ERROR] {message}")
                 raise FileNotFoundError(
@@ -150,8 +176,9 @@ class FetchEnergyDataPiece(BasePiece):
                     "and that the path exists under /home/shared_storage."
                 )
 
-            _log(self.results_path, "[INFO] Reading CSV files")
-            merged_parts = []
+            if somes_long is None:
+                _log(self.results_path, "[INFO] Reading CSV files")
+                merged_parts = []
             for lf in load_files:
                 raw = pd.read_csv(lf, sep=None, engine="python")
                 if len(raw.columns) == 1 and ";" in str(raw.columns[0]):

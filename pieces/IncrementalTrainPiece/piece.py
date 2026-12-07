@@ -193,7 +193,11 @@ class IncrementalTrainPiece(BasePiece):
 
             if _reg_remote and _reg_local and od is not None:
                 remote = str(_reg_remote).replace("\\", "/")
-                if "/inputs/" in remote:
+                if od.outputs_local(secrets_data):
+                    with open(log_path, "a", encoding="utf-8") as f:
+                        f.write(f"[INFO] onedata_output_dir=local: models stay in this run's results, "
+                                f"no upload to {remote}\n")
+                elif "/inputs/" in remote:
                     _log_skip = (
                         f"[INFO] skip upload to inputs registry ({remote}); "
                         "models stay under this run's outputs (G33)\n"
