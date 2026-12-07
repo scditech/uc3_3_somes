@@ -438,7 +438,25 @@ def _remote_name(path: str) -> str:
     return PurePosixPath(p).name
 
 
+# onedata_output_dir values that keep all results in the local Domino storage:
+# onedata:// inputs are still staged (read), nothing is written to OneData.
+LOCAL_OUTPUT_VALUES = {"local", "none", "off", "-"}
+
+
+def outputs_local(secrets_data: Any) -> bool:
+    """True when ``onedata_output_dir`` (or env ONEDATA_OUTPUT_BASE) is ``local``/``none``/``off``/``-``.
+
+    Read-only use of OneData: inputs are downloaded, results stay in the local
+    results path, no mirror upload, no registry upload, output paths are not
+    rewritten to onedata:// – a read-only token is enough.
+    """
+    val = _get(secrets_data, "onedata_output_dir") or os.environ.get("ONEDATA_OUTPUT_BASE")
+    return str(val or "").strip().lower() in LOCAL_OUTPUT_VALUES
+
+
 def _output_base(secrets_data: Any) -> str | None:
+    if outputs_local(secrets_data):
+        return None
     val = _get(secrets_data, "onedata_output_dir") or os.environ.get("ONEDATA_OUTPUT_BASE")
     if val:
         return str(val)
@@ -661,6 +679,8 @@ def upload_registry(local_dir: str | None, onedata_target: str | None) -> None:
     """Upload all files in a local registry dir back to its ``onedata://`` target."""
     if not local_dir or not onedata_target:
         return
+    if os.environ.get("ONEDATA_OUTPUT_BASE", "").strip().lower() in LOCAL_OUTPUT_VALUES:
+        return
     for fn in os.listdir(local_dir):
         fp = os.path.join(local_dir, fn)
         if os.path.isfile(fp):
@@ -854,7 +874,7 @@ def finish_piece(output: Any, results_path: str | os.PathLike, secrets_data: Any
                  registry_target: str | None = None,
                  run_id: str | None = None) -> Any:
     """Mirror results to OneData, clean up staging, return output with onedata paths."""
-    if registry_local and registry_target:
+    if registry_local and registry_target and not outputs_local(secrets_data):
         upload_registry(registry_local, registry_target)
     target = mirror_results(results_path, secrets_data, piece_name, run_id=run_id)
     if target and output is not None:

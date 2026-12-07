@@ -1,4 +1,5 @@
 import math
+import os
 import csv
 import sys
 from datetime import date, datetime, timedelta
@@ -248,6 +249,18 @@ def _read_load_stamps(path: str | None):
     if not path:
         return None
     p = Path(str(path))
+    # DD-23: somes_long dataset (UTC) -> load frame in site local time
+    try:
+        try:
+            from common_somes.somes_long import read_load_frame
+        except ModuleNotFoundError:
+            from pieces.common_somes.somes_long import read_load_frame
+        somes_long = read_load_frame(p, site_timezone=os.environ.get("SOMES_SITE_TIMEZONE") or None)
+    except Exception:
+        somes_long = None
+    if somes_long is not None:
+        frame = somes_long[0]
+        return frame[["datetime", "department_id"]] if not frame.empty else None
     if p.is_dir():
         files = sorted(p.glob("load*.csv")) or sorted(p.glob("*.csv")) or sorted(p.glob("*.parquet"))
     else:

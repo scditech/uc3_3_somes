@@ -142,6 +142,22 @@ def _pick_datetime_column(df: pd.DataFrame) -> str | None:
 
 
 def _read_load_csv(path: Path) -> pd.DataFrame:
+    # DD-23: somes_long dataset (e.g. reference/UMMS_SAV_ref_v1.0) -> load frame
+    import os
+    import sys
+
+    repo_root = Path(__file__).resolve().parents[2]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from pieces.common_somes.somes_long import read_load_frame
+
+    somes_long = read_load_frame(path, site_timezone=os.environ.get("SOMES_SITE_TIMEZONE") or None)
+    if somes_long is not None:
+        frame, report = somes_long
+        print(f"[INFO] somes_long dataset {report.get('dataset')}: series {report['series_used']}, "
+              f"{report['rows_without_value_dropped']} rows without value dropped", flush=True)
+        return frame
+
     raw = pd.read_csv(path, sep=None, engine="python")
     if len(raw.columns) == 1 and ";" in str(raw.columns[0]):
         raw = pd.read_csv(path, sep=";")
@@ -345,7 +361,8 @@ class PredictPiece(BasePiece):
 
             model_path = Path(input_data.model_path)
             load_path = Path(input_data.load_csv)
-            if str(load_path).startswith("onedata:") or not load_path.is_file():
+            # a somes_long dataset folder (DD-23) is valid as well as a load CSV file
+            if str(load_path).startswith("onedata:") or not (load_path.is_file() or load_path.is_dir()):
                 raise FileNotFoundError(
                     f"Load CSV not found (staging may have failed): {load_path}"
                 )

@@ -68,7 +68,7 @@ class OneDataSecretsModel(BaseModel):
 
       default=DEFAULT_OUTPUT_DIR,
 
-      description="OneData base dir for run outputs, e.g. onedata:///SCDI/UC3.3_SOMES/outputs",
+      description="OneData base dir for run outputs, e.g. onedata:///SCDI/UC3.3_SOMES/outputs; `local` keeps all results in the local Domino storage (inputs are still read from OneData, nothing is written – a read-only token is enough)",
 
   )
 
