@@ -119,3 +119,22 @@ def test_all_pieces_compile():
     root = Path(__file__).resolve().parents[1] / "pieces"
     for f in root.rglob("*.py"):
         py_compile.compile(str(f), doraise=True)
+
+
+def test_only_site_total_is_not_used_as_consumer():
+    """PR #4 review: excluded site totals are never re-included silently."""
+    df = _somes_long()
+    only_total = df[df.series_id.isin(["areal", "mono"])]
+    with pytest.raises(ValueError, match="no consumer load series"):
+        load_frame_from_somes_long(only_total)
+    frame, rep = load_frame_from_somes_long(only_total, consumers=["areal"])  # explicit opt-in
+    assert rep["series_used"] == ["areal"] and len(frame) == 16
+
+
+def test_plan_day_uses_the_resolved_site_timezone(tmp_path: Path):
+    """PR #4 review: planning day and forecast in one timezone (site_timezone of node 200)."""
+    from pieces.OpenMeteoPVDataPiece.piece import _resolve_plan_day
+
+    d = _dataset(tmp_path, _somes_long())  # last reading 2026-10-14 23:45 UTC
+    assert _resolve_plan_day("", str(d), None, "2026-01-07", site_timezone="UTC")[2] == datetime(2026, 10, 14, 23, 45)
+    assert _resolve_plan_day("", str(d), None, "2026-01-07", site_timezone="Europe/Bratislava")[2] == datetime(2026, 10, 15, 1, 45)

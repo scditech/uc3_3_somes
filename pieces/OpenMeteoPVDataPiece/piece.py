@@ -239,7 +239,7 @@ def _build_records(
     return records
 
 
-def _read_load_stamps(path: str | None):
+def _read_load_stamps(path: str | None, site_timezone: str | None = None):
     """Timestamps (and department ids, if present) of a load CSV or of all CSVs in a folder.
 
     A folder is read completely – FetchEnergyDataPiece merges every load file, so the
@@ -255,7 +255,9 @@ def _read_load_stamps(path: str | None):
             from common_somes.somes_long import read_load_frame
         except ModuleNotFoundError:
             from pieces.common_somes.somes_long import read_load_frame
-        somes_long = read_load_frame(p, site_timezone=os.environ.get("SOMES_SITE_TIMEZONE") or None)
+        # one timezone for the planning day and the forecast (PR #4 review): the resolved site
+        # timezone of this piece, else SOMES_SITE_TIMEZONE, else the reader default
+        somes_long = read_load_frame(p, site_timezone=site_timezone or os.environ.get("SOMES_SITE_TIMEZONE") or None)
     except Exception:
         somes_long = None
     if somes_long is not None:
@@ -309,10 +311,10 @@ def _window_from_load_csv(path: str | None) -> tuple[str, str] | None:
     return stamps["datetime"].min().strftime("%Y-%m-%d"), stamps["datetime"].max().strftime("%Y-%m-%d")
 
 
-def _last_reading(path: str | None):
+def _last_reading(path: str | None, site_timezone: str | None = None):
     """Earliest of the per-department last readings (the load forecast of each department
     starts 15 min after its own last reading, ForecastHorizonPiece). None if unreadable."""
-    stamps = _read_load_stamps(path)
+    stamps = _read_load_stamps(path, site_timezone)
     if stamps is None:
         return None
     if "department_id" in stamps.columns:
@@ -329,6 +331,7 @@ def _resolve_plan_day(
     reference_csv: str | None,
     load_csv: str | None,
     end_date: str,
+    site_timezone: str | None = None,
 ) -> tuple[date, str, datetime | None]:
     """DD-17: planning day = explicit run parameter, else the day after the last meter reading.
 
@@ -340,7 +343,7 @@ def _resolve_plan_day(
     last = None
     for path in (reference_csv, load_csv):
         if path:
-            last = _last_reading(path)
+            last = _last_reading(path, site_timezone)
             if last is not None:
                 break
     if plan_day and str(plan_day).strip():
@@ -350,7 +353,7 @@ def _resolve_plan_day(
             raise ValueError(f"ALN-001: plan_day must be YYYY-MM-DD, got {plan_day!r}") from exc
     for label, path in (("plan_day_reference_csv", reference_csv), ("load_csv", load_csv)):
         if path:
-            last_here = _last_reading(path)
+            last_here = _last_reading(path, site_timezone)
             if last_here is None:
                 raise ValueError(f"ALN-001: {label} {path} is missing or has no datetime column – "
                                  "cannot derive the planning day")
@@ -609,10 +612,11 @@ class OpenMeteoPVDataPiece(BasePiece):
             # the last meter reading or an explicit plan_day – not for end_date + 1.
             # G30: weather is fetched in UTC and the file is written in site local time,
             # the time base of the load forecast it is joined with.
-            plan_day, plan_day_source, last_reading = _resolve_plan_day(
-                _field("plan_day"), _field("plan_day_reference_csv"), _field("load_csv"), end_date
-            )
             site_tz = _site_timezone(_field("site_timezone"), cfg)
+            plan_day, plan_day_source, last_reading = _resolve_plan_day(
+                _field("plan_day"), _field("plan_day_reference_csv"), _field("load_csv"), end_date,
+                site_timezone=site_tz,
+            )
             if plan_day_source.startswith("end_date"):
                 self.logger.warning("Planning day %s taken from end_date + 1 – set plan_day or "
                                     "plan_day_reference_csv (DD-17)", plan_day)

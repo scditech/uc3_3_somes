@@ -106,7 +106,13 @@ def load_frame_from_somes_long(
         if unknown:
             raise ValueError(f"somes_long: consumers not in the dataset: {unknown}; available: {available}")
     else:
-        chosen = [s for s in available if s not in exclude] or available
+        chosen = [s for s in available if s not in exclude]
+        if not chosen:
+            # PR #4 review: a dataset with only the site total must not be counted as consumers
+            raise ValueError(
+                f"somes_long: no consumer load series – only site totals {available} "
+                f"(excluded: {list(exclude)}); pass consumers explicitly to use them"
+            )
     load = load[load["series_id"].astype(str).isin(chosen)]
     n_all = len(load)
     flags = load["quality_flag"].astype(str).value_counts().to_dict()
