@@ -17,7 +17,6 @@
             "BatterySimPiece",
             "InferencePiece",
             "PvoutStagedInferenceSpecPiece",
-            "ExplainablePredictionPiece",
             "ForecastAggregatorPiece",
             "ModelDeciderPiece",
             "FlexibleLoadSchedulePiece",
@@ -44,6 +43,6 @@
             "onedata_output_dir",
             "onedata_onezone_host"
         ],
-        "source_image": "ghcr.io/scditech/uc3_3_somes:0.4.1-group0"
+        "source_image": "ghcr.io/scditech/uc3_3_somes:0.4.2-group0"
     }
 }

@@ -127,8 +127,8 @@ class ForecastEntry(BaseModel):
         default=None,
         description=(
             "Path to the INPUT dataset used to generate this forecast — i.e. the "
-            "data passed to `model.predict()`. Required by ExplainablePrediction so "
-            "it can re-feed the same rows to SHAP / LIME from a single edge."
+            "data passed to `model.predict()`. Lets a downstream piece re-feed the "
+            "same rows from a single edge."
         ),
     )
     feature_columns: list[str] = Field(default_factory=list)

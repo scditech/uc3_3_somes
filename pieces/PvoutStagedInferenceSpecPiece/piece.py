@@ -38,7 +38,7 @@ class PvoutStagedInferenceSpecPiece(BasePiece):
 
         entry = {
             "model_id": "pvout",
-            # Top-level paths help Evaluate/Explainable when they read ForecastEntry.
+            # Top-level paths help downstream pieces when they read ForecastEntry.
             "model_path": input_data.correction_model_path,
             "data_path": input_data.data_path,
             "datetime_column": dt_col,

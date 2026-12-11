@@ -3,7 +3,7 @@
 Operational next-day microgrid optimisation (load / PV / prices / BESS dispatch)
 for Domino, with **OneData** I/O.
 
-Version **0.4.1**. Current import is a **29-node** sequential DAG: load forecast, Open-Meteo PVOUT chain,
+Version **0.4.2**. Current import is a **28-node** sequential DAG: load forecast, Open-Meteo PVOUT chain,
 connectors, LP dispatch, grid feasibility, EMS/BEMS, anomaly/drift alerts,
 dashboard.
 
@@ -32,7 +32,7 @@ editor can still override fallbacks (e.g. Open-Meteo lat/lon/kWp).
 
 1. Open **Workflow editor** (workspace where this repo is registered)
 2. Import → from file:
-   - [`domino_import/UC3.3_SOMES.json`](domino_import/UC3.3_SOMES.json) — 29 nodes, GHCR `0.4.1-group0`, local paths
+   - [`domino_import/UC3.3_SOMES.json`](domino_import/UC3.3_SOMES.json) — 28 nodes, GHCR `0.4.2-group0`, local paths
      `/home/shared_storage/somes/...` (see [`domino_import/README.txt`](domino_import/README.txt))
    - testbed (OneData inputs, Harbor image): import pack `use-cases/uc3/workflows/UC3.3_SOMES` in SPICE GitLab
 3. **Settings**: name letters/numbers/`_` only; **Storage Source = Local**

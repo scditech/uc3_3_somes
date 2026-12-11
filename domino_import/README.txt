@@ -1,8 +1,8 @@
 Import tento jeden subor: UC3.3_SOMES.json
 
 Pieces repo: https://github.com/scditech/uc3_3_somes
-Image: ghcr.io/scditech/uc3_3_somes:0.4.1-group0
-29 nodov, sekvencne, 2 GiB na pod.
+Image: ghcr.io/scditech/uc3_3_somes:0.4.2-group0
+28 nodov, sekvencne, 2 GiB na pod.
 
 Lokalne cesty (ako zeleny slim beh):
   /home/shared_storage/somes/slim/load.csv
@@ -25,3 +25,6 @@ plan_day_reference_csv uzla 200 mozu ukazovat na priecinok datasetu, napr.
   onedata:///SCDI/UC3.3_SOMES/reference/UMMS_SAV_ref_v1.0
 Vystupy len lokalne (OneData len citat, staci read-only token): repository secret
   onedata_output_dir = local
+
+Od 0.4.2: uzol 209 (ExplainablePredictionPiece) odstraneny (spec W27, DD OI-08) –
+28 uzlov; zavislosti shap a lime odobrate. Stare workflow s uzlom 209 treba importovat znova.
