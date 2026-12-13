@@ -150,7 +150,10 @@ def generate_demo_connectors(
     grid_path = out_dir / CONNECTOR_FILES["grid_constraints"]
     # Copilot review #8: a file marked as synthetic is not returned when demo data is not allowed
     marked = demo_generated_keys(out_dir) if not allow_demo else set()
-    if grid_path.is_file() and "grid_constraints" not in marked:
+    # PR #6 review: a demo grid file from an older release (e.g. 0.4.2 without
+    # power_factor) is refreshed from the current fixture; real files are never touched.
+    stale_demo_grid = allow_demo and grid_path.is_file() and "grid_constraints" in demo_generated_keys(out_dir)
+    if grid_path.is_file() and "grid_constraints" not in marked and not stale_demo_grid:
         written["grid_constraints"] = grid_path
     elif allow_demo:
         grid_path.write_text(
@@ -562,6 +565,12 @@ def load_grid_constraints(
                 out[key] = [lo, hi]
             else:
                 out[key] = _grid_number(key, value, src)
+                # PR #6 review: no silent clamping in the voltage estimate – the
+                # value used must be the configured one.
+                if key == "power_factor" and not 0.0 < out[key] <= 1.0:
+                    raise GridConfigError(f"CFG-001 (G06): power_factor = {value!r} from {src} must be in (0, 1]")
+                if key == "grid_r_x_ratio" and out[key] <= 0.0:
+                    raise GridConfigError(f"CFG-001 (G06): grid_r_x_ratio = {value!r} from {src} must be > 0")
             sources[key] = src
         out["voltage_check"] = "evaluated"
     else:

@@ -159,3 +159,37 @@ def test_explicit_null_survives_downstream_reload_pr6(tmp_path: Path):
     assert plain["short_circuit_power_mva"] is None and plain["sources"]["short_circuit_power_mva"] == "not configured"
     copy.write_text(json.dumps(plain), encoding="utf-8")
     assert load_grid_constraints(copy, cfg)["voltage_check"] == "not_evaluated"
+
+
+@pytest.mark.parametrize("key,value", [("power_factor", 0), ("power_factor", 2), ("power_factor", -0.5),
+                                       ("grid_r_x_ratio", 0)])
+def test_voltage_values_out_of_range_fail_pr6(key, value):
+    """PR #6 review: cos phi outside (0, 1] or R/X <= 0 must not be clamped silently."""
+    voltage = {"short_circuit_power_mva": 5, "grid_r_x_ratio": 1.0, "power_factor": 0.95,
+               "voltage_band_pu": [0.95, 1.05]}
+    load_grid_constraints(None, {"grid": {**FULL, **voltage}})  # valid baseline
+    with pytest.raises(GridConfigError, match=f"CFG-001 \\(G06\\): {key}"):
+        load_grid_constraints(None, {"grid": {**FULL, **voltage, key: value}})
+
+
+def test_stale_demo_grid_is_refreshed_real_file_untouched_pr6(tmp_path: Path):
+    """PR #6 review: a 0.4.2 demo grid file (no power_factor) is regenerated; a real file is kept."""
+    from pieces.common_somes.connectors import DEMO_MARKER, generate_demo_connectors
+
+    old_demo = {"import_limit_kw": 420.0, "export_limit_kw": 350.0, "inverter_limit_kw": 400.0,
+                "connection_capacity_kw": 500.0, "voltage_band_pu": [0.95, 1.05],
+                "short_circuit_power_mva": 25.0, "grid_r_x_ratio": 0.5, "nominal_voltage_kv": 22.0}
+    demo_dir = tmp_path / "demo"
+    demo_dir.mkdir()
+    (demo_dir / "grid_constraints.json").write_text(json.dumps(old_demo), encoding="utf-8")
+    (demo_dir / DEMO_MARKER).write_text(json.dumps({"keys": ["grid_constraints"]}), encoding="utf-8")
+    written = generate_demo_connectors(demo_dir, allow_demo=True, overwrite_existing=False)
+    grid = load_grid_constraints(written["grid_constraints"], {})
+    assert grid["power_factor"] == 1.0 and grid["voltage_check"] == "evaluated"
+
+    real_dir = tmp_path / "real"
+    real_dir.mkdir()
+    real = json.dumps(FULL)
+    (real_dir / "grid_constraints.json").write_text(real, encoding="utf-8")
+    generate_demo_connectors(real_dir, allow_demo=True, overwrite_existing=False)
+    assert (real_dir / "grid_constraints.json").read_text(encoding="utf-8") == real
